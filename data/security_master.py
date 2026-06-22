@@ -160,6 +160,14 @@ def refresh(universe: str = "sp500") -> dict:
                 (macro_ticker, "macro", today),
             )
 
+        # Load index benchmarks
+        for label, index_ticker in config.INDEX_BENCHMARKS.items():
+            _upsert_instrument(conn, index_ticker, label.upper(), "etf", today)
+            conn.execute(
+                "INSERT OR IGNORE INTO security_universe_tags (ticker, tag, added_date) VALUES (?,?,?)",
+                (index_ticker, "index", today),
+            )
+
         conn.commit()
     finally:
         conn.close()

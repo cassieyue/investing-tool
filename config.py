@@ -27,12 +27,25 @@ SECTOR_ETFS = {
     "Communication Services": "XLC",
 }
 
-# Macro reference instruments
+# Macro reference instruments (risk regime signals)
 MACRO_INSTRUMENTS = {
     "spy": "SPY",    # S&P 500
     "tlt": "TLT",    # 20yr Treasury
     "hyg": "HYG",    # High yield credit
     "vix": "^VIX",   # Volatility index
+    "gld": "GLD",    # Gold — safe haven demand
+    "lqd": "LQD",    # Investment grade corporate bonds
+    "uup": "UUP",    # US Dollar index (DXY proxy)
+    "efa": "EFA",    # Developed markets (ex-US)
+    "eem": "EEM",    # Emerging markets
+}
+
+# Index benchmarks (for relative strength and performance comparison)
+INDEX_BENCHMARKS = {
+    "spy": "SPY",    # S&P 500
+    "qqq": "QQQ",    # Nasdaq 100 (growth/tech)
+    "iwm": "IWM",    # Russell 2000 (small-cap)
+    "dia": "DIA",    # Dow Jones Industrial Average
 }
 
 # Signal parameters

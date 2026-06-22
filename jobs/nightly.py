@@ -38,7 +38,8 @@ def run(as_of_date: str = None, force_financials: bool = False) -> None:
         equity_tickers = security_master.get_active_tickers(universe="sp500")
         etf_tickers = security_master.get_active_tickers(universe="etf")
         macro_tickers = security_master.get_active_tickers(universe="macro")
-        all_tickers = list(set(equity_tickers + etf_tickers + macro_tickers))
+        index_tickers = security_master.get_active_tickers(universe="index")
+        all_tickers = list(set(equity_tickers + etf_tickers + macro_tickers + index_tickers))
         logger.info("Updating prices for %d tickers (as_of=%s)", len(all_tickers), today)
 
         # 2. Incremental price update + gap detection
