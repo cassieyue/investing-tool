@@ -1,0 +1,113 @@
+"""
+Nightly job — runs after market close (scheduled 6:30 PM ET Mon–Fri).
+1. Incremental price update for all active securities
+2. Financial data refresh (weekly cadence gated — runs only on Mondays)
+3. Daily security trend signals
+4. Gap detection (runs inside price incremental update)
+Logs all activity to job_log table.
+"""
+import argparse
+import logging
+import sys
+import time
+from datetime import date
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
+    datefmt="%H:%M:%S",
+)
+logger = logging.getLogger("nightly")
+
+import config
+from db import connection
+from data import price_ingestion, security_master
+
+
+def run(as_of_date: str = None, force_financials: bool = False) -> None:
+    today = as_of_date or date.today().isoformat()
+    is_monday = date.fromisoformat(today).weekday() == 0
+
+    start_ms = int(time.time() * 1000)
+    job_status = "success"
+    rows_processed = 0
+    error_message = None
+
+    try:
+        # 1. Get active tickers (equities + ETFs + macro instruments)
+        equity_tickers = security_master.get_active_tickers(universe="sp500")
+        etf_tickers = security_master.get_active_tickers(universe="etf")
+        macro_tickers = security_master.get_active_tickers(universe="macro")
+        all_tickers = list(set(equity_tickers + etf_tickers + macro_tickers))
+        logger.info("Updating prices for %d tickers (as_of=%s)", len(all_tickers), today)
+
+        # 2. Incremental price update + gap detection
+        price_result = price_ingestion.incremental_update(all_tickers, as_of_date=today)
+        rows_processed += price_result["updated"]
+        if price_result["failed"]:
+            logger.warning(
+                "Price update failed for %d tickers: %s",
+                len(price_result["failed"]),
+                price_result["failed"][:10],
+            )
+            job_status = "partial"
+
+        logger.info(
+            "Prices: updated=%d skipped=%d failed=%d",
+            price_result["updated"], price_result["skipped"], len(price_result["failed"]),
+        )
+
+        # 3. Financial refresh — weekly cadence (Mondays only, or forced)
+        if is_monday or force_financials:
+            logger.info("Monday: running financial refresh...")
+            try:
+                from data import financial_ingestion
+                fin_result = financial_ingestion.refresh(equity_tickers)
+                rows_processed += fin_result["updated"]
+                logger.info(
+                    "Financials: updated=%d skipped=%d failed=%d",
+                    fin_result["updated"], fin_result["skipped"], len(fin_result["failed"]),
+                )
+            except ImportError:
+                logger.info("financial_ingestion not yet available — skipping.")
+
+        # 4. Security trend signals
+        logger.info("Computing daily security trend signals...")
+        try:
+            from signals import security_trend
+            trend_result = security_trend.compute_batch(equity_tickers + etf_tickers, today)
+            rows_processed += trend_result.get("computed", 0)
+            logger.info("Security trend: %s", trend_result)
+        except ImportError:
+            logger.info("security_trend not yet available — skipping.")
+
+    except Exception as exc:
+        job_status = "failure"
+        error_message = str(exc)
+        logger.exception("Nightly job failed: %s", exc)
+
+    finally:
+        duration_ms = int(time.time() * 1000) - start_ms
+        connection.execute(
+            """INSERT INTO job_log (job_name, run_date, status, rows_processed, duration_ms, error_message)
+               VALUES (?,?,?,?,?,?)""",
+            ("nightly", today, job_status, rows_processed, duration_ms, error_message),
+        )
+        logger.info(
+            "Nightly job complete: status=%s rows=%d duration=%.1fs",
+            job_status, rows_processed, duration_ms / 1000,
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Nightly price update + daily signals.")
+    parser.add_argument("--date", default=None, help="As-of date (YYYY-MM-DD, default: today)")
+    parser.add_argument("--force-financials", action="store_true",
+                        help="Force financial refresh regardless of day")
+    args = parser.parse_args()
+
+    try:
+        run(as_of_date=args.date, force_financials=args.force_financials)
+    except KeyboardInterrupt:
+        logger.info("Interrupted.")
+        sys.exit(1)
