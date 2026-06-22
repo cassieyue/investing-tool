@@ -41,8 +41,16 @@ def load_sp500() -> list[dict]:
 
 
 def _load_sp500_wikipedia() -> list[dict]:
+    import io
     import pandas as pd
-    tables = pd.read_html("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies")
+    # pandas' default urllib User-Agent is blocked by Wikipedia — use requests instead
+    resp = requests.get(
+        "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
+        headers={"User-Agent": "Mozilla/5.0 (compatible; investing-tool/1.0)"},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    tables = pd.read_html(io.StringIO(resp.text))
     df = tables[0]
     rows = []
     for _, row in df.iterrows():

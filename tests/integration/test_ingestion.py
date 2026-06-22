@@ -183,73 +183,56 @@ class TestGapDetection:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# fred_ingestion
+# fred_ingestion (yield curve via yfinance — no API key needed)
 # ─────────────────────────────────────────────────────────────────────────────
 
-class TestFredIngestion:
-    def _make_fred_response(self, series_id: str, n: int = 5) -> dict:
-        today = date.today()
-        obs = []
-        for i in range(n):
-            d = (today - timedelta(days=n - i)).isoformat()
-            obs.append({"date": d, "value": str(4.0 - i * 0.1)})
-        obs.append({"date": today.isoformat(), "value": "."})  # missing day → NULL
-        return {"observations": obs}
+def _make_yield_df(ticker: str, n: int = 5) -> pd.DataFrame:
+    """Minimal yfinance-style single-ticker DataFrame for yield data."""
+    dates = pd.date_range(end=date.today(), periods=n, freq="B")
+    return pd.DataFrame({"Close": [4.25 - i * 0.05 for i in range(n)]}, index=dates)
 
+
+class TestFredIngestion:
     def test_bulk_load_stores_observations(self):
         from data import fred_ingestion
 
-        mock_resp = MagicMock()
-        mock_resp.raise_for_status = MagicMock()
-        mock_resp.json.side_effect = [
-            self._make_fred_response("DGS10"),
-            self._make_fred_response("DGS2"),
-        ]
-
-        with patch("data.fred_ingestion.requests.get", return_value=mock_resp):
+        with patch("data.fred_ingestion.yf.download", return_value=_make_yield_df("^TNX")):
             result = fred_ingestion.bulk_load(years=1)
 
-        assert result["DGS10"] > 0
-        assert result["DGS2"] > 0
+        assert result["^TNX"] > 0
+        assert result["^IRX"] > 0
 
         rows = connection.fetchall("SELECT DISTINCT series_id FROM fred_data")
         ids = {r["series_id"] for r in rows}
-        assert {"DGS10", "DGS2"}.issubset(ids)
+        assert {"^TNX", "^IRX"}.issubset(ids)
 
-    def test_bulk_load_stores_null_for_dot_values(self):
-        """FRED '.' observations must be stored as NULL, not as a string."""
+    def test_bulk_load_stores_null_for_nan_values(self):
+        """NaN rows from yfinance must be stored as NULL."""
         from data import fred_ingestion
 
-        mock_resp = MagicMock()
-        mock_resp.raise_for_status = MagicMock()
-        mock_resp.json.side_effect = [
-            {"observations": [
-                {"date": "2026-06-21", "value": "4.25"},
-                {"date": "2026-06-22", "value": "."},   # weekend → NULL
-            ]},
-            {"observations": []},
-        ]
+        dates = pd.date_range(end=date.today(), periods=2, freq="B")
+        df = pd.DataFrame({"Close": [4.25, float("nan")]}, index=dates)
 
-        with patch("data.fred_ingestion.requests.get", return_value=mock_resp):
+        with patch("data.fred_ingestion.yf.download", return_value=df):
             fred_ingestion.bulk_load(years=1)
 
-        row = connection.fetchone(
-            "SELECT value FROM fred_data WHERE series_id='DGS10' AND date='2026-06-22'"
+        # The NaN row should be stored as NULL
+        null_row = connection.fetchone(
+            "SELECT value FROM fred_data WHERE series_id='^TNX' AND value IS NULL"
         )
-        assert row is not None
-        assert row["value"] is None
+        assert null_row is not None
 
     def test_get_yield_curve_returns_spread(self):
-        """get_yield_curve should return DGS10 - DGS2."""
+        """get_yield_curve should return 10yr - 3mo spread."""
         from data import fred_ingestion
 
         connection.execute(
             "INSERT OR REPLACE INTO fred_data (date, series_id, value) VALUES (?,?,?)",
-            ("2026-06-20", "DGS10", 4.25),
+            ("2026-06-20", "^TNX", 4.25),
         )
         connection.execute(
             "INSERT OR REPLACE INTO fred_data (date, series_id, value) VALUES (?,?,?)",
-            ("2026-06-20", "DGS2", 4.60),
+            ("2026-06-20", "^IRX", 4.60),
         )
 
         spread = fred_ingestion.get_yield_curve("2026-06-22")

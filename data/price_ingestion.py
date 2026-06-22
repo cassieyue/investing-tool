@@ -43,7 +43,7 @@ def bulk_load(tickers: list[str], years: int = 5) -> dict:
                 period=f"{years}y",
                 auto_adjust=False,
                 progress=False,
-                threads=True,
+                threads=False,
             )
             if df.empty:
                 failed.extend(batch)
