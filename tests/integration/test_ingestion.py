@@ -266,77 +266,68 @@ class TestFredIngestion:
 # financial_ingestion
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _make_fmp_income(ticker: str, n: int = 4) -> list[dict]:
-    rows = []
-    for i in range(n):
-        quarter = 4 - (i % 4)
-        year = 2025 - (i // 4)
-        rows.append({
-            "date": f"{year}-{3 * quarter:02d}-30",
-            "period": f"Q{quarter}",
-            "revenue": 10_000_000_000 * (1 + i * 0.05),
-            "grossProfit": 4_000_000_000,
-            "ebitda": 3_000_000_000,
-            "netIncome": 2_500_000_000,
-            "eps": 1.5,
-            "epsdiluted": 1.48,
-        })
-    return rows
+def _make_yf_income_df() -> "pd.DataFrame":
+    """yfinance quarterly_income_stmt: metrics as index, dates as columns."""
+    dates = [
+        pd.Timestamp("2025-12-31"), pd.Timestamp("2025-09-30"),
+        pd.Timestamp("2025-06-30"), pd.Timestamp("2025-03-31"),
+    ]
+    return pd.DataFrame(
+        {d: {"Total Revenue": 10e9, "Gross Profit": 4e9, "EBITDA": 3e9,
+             "Net Income": 2.5e9, "Basic EPS": 1.5, "Diluted EPS": 1.48}
+         for d in dates}
+    )
 
 
-def _make_fmp_balance(n: int = 4) -> list[dict]:
-    return [{"date": f"2025-{3*(4-(i%4)):02d}-30",
-             "totalDebt": 5_000_000_000, "cashAndCashEquivalents": 2_000_000_000}
-            for i in range(n)]
+def _make_yf_balance_df() -> "pd.DataFrame":
+    dates = [
+        pd.Timestamp("2025-12-31"), pd.Timestamp("2025-09-30"),
+        pd.Timestamp("2025-06-30"), pd.Timestamp("2025-03-31"),
+    ]
+    return pd.DataFrame(
+        {d: {"Total Debt": 5e9, "Cash And Cash Equivalents": 2e9} for d in dates}
+    )
 
 
-def _make_fmp_cashflow(n: int = 4) -> list[dict]:
-    return [{"date": f"2025-{3*(4-(i%4)):02d}-30", "freeCashFlow": 2_000_000_000}
-            for i in range(n)]
+def _make_yf_cashflow_df() -> "pd.DataFrame":
+    dates = [
+        pd.Timestamp("2025-12-31"), pd.Timestamp("2025-09-30"),
+        pd.Timestamp("2025-06-30"), pd.Timestamp("2025-03-31"),
+    ]
+    return pd.DataFrame({d: {"Free Cash Flow": 2e9} for d in dates})
+
+
+def _make_mock_ticker(empty_income: bool = False):
+    mock = MagicMock()
+    mock.quarterly_income_stmt = pd.DataFrame() if empty_income else _make_yf_income_df()
+    mock.quarterly_financials = pd.DataFrame()  # older attr fallback — leave empty
+    mock.quarterly_balance_sheet = _make_yf_balance_df()
+    mock.quarterly_cashflow = _make_yf_cashflow_df()
+    mock.info = {"sharesOutstanding": 15_000_000_000}
+    return mock
 
 
 class TestFinancialIngestion:
     def test_refresh_writes_quarterly_and_ttm(self):
         from data import financial_ingestion
 
-        income = _make_fmp_income("AAPL", 4)
-        balance = _make_fmp_balance(4)
-        cashflow = _make_fmp_cashflow(4)
-        profile = [{"sharesOutstanding": 15_000_000_000}]
-
-        # Pre-load a price for valuation ratio computation
         connection.execute(
             "INSERT OR REPLACE INTO prices (ticker, date, open, high, low, close, adj_close, volume) "
             "VALUES (?,?,?,?,?,?,?,?)",
             ("AAPL", date.today().isoformat(), 180.0, 182.0, 179.0, 181.0, 181.0, 5000000),
         )
 
-        call_count = [0]
-        def fake_fmp_get(path, **params):
-            call_count[0] += 1
-            if "income" in path:
-                return income
-            if "balance" in path:
-                return balance
-            if "cash-flow" in path:
-                return cashflow
-            if "profile" in path:
-                return profile
-            return None
-
-        with patch("data.financial_ingestion._fmp_get", side_effect=fake_fmp_get):
+        with patch("data.financial_ingestion.yf.Ticker", return_value=_make_mock_ticker()):
             result = financial_ingestion.refresh(["AAPL"])
 
         assert result["updated"] == 1
         assert result["failed"] == []
 
-        # Quarterly rows stored
         q_rows = connection.fetchall(
             "SELECT period FROM financials WHERE ticker='AAPL' AND period_type='quarterly'"
         )
         assert len(q_rows) == 4
 
-        # TTM row stored
         ttm = connection.fetchone(
             "SELECT * FROM financials WHERE ticker='AAPL' AND period_type='ttm'"
         )
@@ -354,17 +345,17 @@ class TestFinancialIngestion:
             ("AAPL", "2026-Q1", "quarterly", today, 95_000_000_000),
         )
 
-        with patch("data.financial_ingestion._fmp_get") as mock_fmp:
+        with patch("data.financial_ingestion.yf.Ticker") as mock_yf:
             result = financial_ingestion.refresh(["AAPL"])
 
         assert result["skipped"] == 1
-        mock_fmp.assert_not_called()
+        mock_yf.assert_not_called()
 
-    def test_refresh_handles_fmp_failure_gracefully(self):
-        """FMP returning None should not crash the refresh loop."""
+    def test_refresh_handles_yfinance_failure_gracefully(self):
+        """yfinance returning empty income data should land in failed, not crash."""
         from data import financial_ingestion
 
-        with patch("data.financial_ingestion._fmp_get", return_value=None):
+        with patch("data.financial_ingestion.yf.Ticker", return_value=_make_mock_ticker(empty_income=True)):
             result = financial_ingestion.refresh(["MSFT"])
 
         assert "MSFT" in result["failed"]
