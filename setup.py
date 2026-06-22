@@ -62,7 +62,28 @@ def setup(universe: str = "sp500", skip_prices: bool = False) -> None:
     else:
         logger.info("Skipping bulk price load (--skip-prices flag set).")
 
-    logger.info("Setup complete. Run  python jobs/weekly.py  to generate the first snapshot.")
+    # 5. Yield curve (^TNX / ^IRX via yfinance — no key required)
+    logger.info("Loading yield curve data (5yr)...")
+    try:
+        from data import fred_ingestion
+        yc = fred_ingestion.bulk_load(years=5)
+        logger.info("Yield curve loaded: %s", yc)
+    except Exception as exc:
+        logger.warning("Yield curve load failed (non-fatal): %s", exc)
+
+    # 6. Fundamentals (quarterly financials via yfinance — no key required)
+    logger.info("Loading fundamentals for all tickers (this may take ~5 min)...")
+    try:
+        from jobs import financial_catchup
+        fin = financial_catchup.run()
+        logger.info(
+            "Fundamentals: updated=%d skipped=%d failed=%d",
+            fin["updated"], fin["skipped"], len(fin["failed"]),
+        )
+    except Exception as exc:
+        logger.warning("Fundamentals load failed (non-fatal): %s", exc)
+
+    logger.info("Setup complete. Run  python -m jobs.weekly  to generate the first snapshot.")
 
 
 if __name__ == "__main__":
