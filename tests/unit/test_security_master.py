@@ -1,8 +1,9 @@
 """
 Unit tests for data/security_master.py.
-All FMP HTTP calls are mocked — no network access.
+All HTTP calls are mocked — no network access.
 """
 import json
+import textwrap
 from datetime import date
 from unittest.mock import MagicMock, patch
 
@@ -175,3 +176,161 @@ def test_get_active_tickers_excludes_inactive(tmp_db):
         tickers = sm.get_active_tickers("sp500")
 
     assert "DEAD" not in tickers
+
+
+# ── iShares CSV loader ─────────────────────────────────────────────────────────
+
+# Minimal iShares-format CSV: 3 metadata rows, then header, then data + non-equity rows.
+# Kept small (5 columns) so column alignment is unambiguous across all parsers.
+_FAKE_ISHARES_CSV = textwrap.dedent("""\
+    iShares Russell 1000 ETF
+    As Of,2026-06-25
+
+    Name,Ticker,Asset Class,Sector,Exchange
+    APPLE INC,AAPL,Equity,Information Technology,NASDAQ
+    MICROSOFT CORP,MSFT,Equity,Information Technology,NASDAQ
+    JPMORGAN CHASE,JPM,Equity,Financials,NYSE
+    Cash and/or Derivatives,,Cash,,
+""")
+
+
+def _mock_ishares_response(csv_text: str) -> MagicMock:
+    mock = MagicMock()
+    mock.text = csv_text
+    mock.raise_for_status = MagicMock()
+    return mock
+
+
+def test_load_russell1000_parses_equity_rows(tmp_db):
+    """load_russell1000 returns only equity rows from the iShares CSV."""
+    import data.security_master as sm
+    with patch.object(sm, "requests") as mock_req:
+        mock_req.get.return_value = _mock_ishares_response(_FAKE_ISHARES_CSV)
+        rows = sm.load_russell1000()
+
+    tickers = [r["ticker"] for r in rows]
+    assert "AAPL" in tickers
+    assert "MSFT" in tickers
+    assert "JPM" in tickers
+    # Cash row should be excluded
+    assert "" not in tickers
+    assert len(rows) == 3
+
+
+def test_load_russell3000_uses_iwv_url(tmp_db):
+    """load_russell3000 fetches from the IWV URL, not IWB."""
+    import data.security_master as sm
+    with patch.object(sm, "requests") as mock_req:
+        mock_req.get.return_value = _mock_ishares_response(_FAKE_ISHARES_CSV)
+        sm.load_russell3000()
+        called_url = mock_req.get.call_args[0][0]
+
+    assert "IWV" in called_url or "239709" in called_url
+
+
+def test_ishares_normalises_information_technology_sector(tmp_db):
+    """'Information Technology' from iShares maps to 'Technology' (matches config.SECTOR_ETFS)."""
+    import data.security_master as sm
+    with patch.object(sm, "requests") as mock_req:
+        mock_req.get.return_value = _mock_ishares_response(_FAKE_ISHARES_CSV)
+        rows = sm.load_russell1000()
+
+    aapl = next(r for r in rows if r["ticker"] == "AAPL")
+    assert aapl["sector"] == "Technology"
+
+
+def test_ishares_normalises_dot_tickers():
+    """Tickers with dots are normalised to dashes (BRK.B → BRK-B)."""
+    from data.security_master import _norm_ticker
+    assert _norm_ticker("BRK.B") == "BRK-B"
+    assert _norm_ticker("-") == ""
+    assert _norm_ticker("nan") == ""
+    assert _norm_ticker("  AAPL  ") == "AAPL"
+
+
+# ── cross-universe removal fix ─────────────────────────────────────────────────
+
+def test_removal_does_not_deactivate_tickers_in_other_universes(tmp_db):
+    """
+    A ticker removed from sp500 but still tagged as russell1000
+    must NOT be set active=0.
+    """
+    import importlib
+    import data.security_master as sm
+
+    # Seed: AAPL in both sp500 and russell1000
+    connection.execute(
+        "INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at) "
+        "VALUES ('AAPL', 'Apple', 'equity', 1, '2026-01-01', '2026-01-01')",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('AAPL','sp500','2026-01-01')",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('AAPL','russell1000','2026-01-01')",
+        db_path=tmp_db,
+    )
+
+    # Refresh sp500 with AAPL absent → removal detected
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = [
+        {"symbol": "MSFT", "name": "Microsoft", "sector": "Technology",
+         "subSector": "Software", "exchangeShortName": "NASDAQ"},
+    ]
+    mock_resp.raise_for_status = MagicMock()
+
+    # Use string-form patch so the target survives without a module reload
+    with patch("data.security_master.requests.get", return_value=mock_resp), \
+         patch.object(config, "FMP_API_KEY", "test_key"):
+        result = sm.refresh("sp500")
+
+    assert result["removed"] == 1
+    row = connection.fetchone(
+        "SELECT active FROM securities WHERE ticker='AAPL'", db_path=tmp_db
+    )
+    # AAPL is still in russell1000 → must stay active
+    assert row["active"] == 1
+
+
+def test_removal_deactivates_ticker_with_no_other_universes(tmp_db):
+    """A ticker removed from its only universe IS set active=0."""
+    import importlib
+    import data.security_master as sm
+
+    connection.execute(
+        "INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at) "
+        "VALUES ('GONE', 'Gone Co', 'equity', 1, '2026-01-01', '2026-01-01')",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('GONE','sp500','2026-01-01')",
+        db_path=tmp_db,
+    )
+
+    # Refresh sp500 with GONE absent
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = [
+        {"symbol": "MSFT", "name": "Microsoft", "sector": "Technology",
+         "subSector": "Software", "exchangeShortName": "NASDAQ"},
+    ]
+    mock_resp.raise_for_status = MagicMock()
+
+    with patch.object(sm, "requests") as mock_req, \
+         patch.object(config, "FMP_API_KEY", "test_key"):
+        mock_req.get.return_value = mock_resp
+        importlib.reload(sm)
+        sm.refresh("sp500")
+
+    row = connection.fetchone(
+        "SELECT active FROM securities WHERE ticker='GONE'", db_path=tmp_db
+    )
+    assert row["active"] == 0
+
+
+def test_refresh_raises_on_unknown_universe(tmp_db):
+    """Passing an unknown universe string raises ValueError."""
+    import data.security_master as sm
+    with pytest.raises(ValueError, match="Unknown universe"):
+        sm.refresh("nasdaq100")

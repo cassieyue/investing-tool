@@ -1,11 +1,17 @@
 """
 Security universe management.
 Populates securities + security_universe_tags on first run; refreshes monthly.
-Source: FMP /v3/sp500_constituent (primary) or Wikipedia fallback via pandas.
+
+Supported universes:
+  sp500       — FMP /v3/sp500_constituent (primary) or Wikipedia fallback
+  russell1000 — iShares IWB ETF holdings CSV (BlackRock, free, no API key)
+  russell3000 — iShares IWV ETF holdings CSV (BlackRock, free, no API key)
 """
+import io
 import logging
 from datetime import date
 
+import pandas as pd
 import requests
 
 import config
@@ -15,6 +21,27 @@ logger = logging.getLogger(__name__)
 
 _FMP_BASE = "https://financialmodelingprep.com/api"
 
+# iShares ETF holdings CSV URLs (BlackRock publishes daily, no auth required)
+_ISHARES_URLS = {
+    "IWB": (
+        "https://www.ishares.com/us/products/239707/ISHARES-RUSSELL-1000-ETF"
+        "/1467271812596.ajax?fileType=csv&fileName=IWB_holdings&dataType=fund"
+    ),
+    "IWV": (
+        "https://www.ishares.com/us/products/239709/ISHARES-RUSSELL-3000-ETF"
+        "/1467271812596.ajax?fileType=csv&fileName=IWV_holdings&dataType=fund"
+    ),
+}
+
+# iShares uses "Information Technology"; config.SECTOR_ETFS uses "Technology"
+_SECTOR_NAME_MAP = {
+    "Information Technology": "Technology",
+}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Public loaders
+# ─────────────────────────────────────────────────────────────────────────────
 
 def load_sp500() -> list[dict]:
     """
@@ -40,54 +67,50 @@ def load_sp500() -> list[dict]:
     return _load_sp500_wikipedia()
 
 
-def _load_sp500_wikipedia() -> list[dict]:
-    import io
-    import pandas as pd
-    # pandas' default urllib User-Agent is blocked by Wikipedia — use requests instead
-    resp = requests.get(
-        "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
-        headers={"User-Agent": "Mozilla/5.0 (compatible; investing-tool/1.0)"},
-        timeout=30,
-    )
-    resp.raise_for_status()
-    tables = pd.read_html(io.StringIO(resp.text))
-    df = tables[0]
-    rows = []
-    for _, row in df.iterrows():
-        ticker = str(row.get("Symbol", "")).replace(".", "-").strip()
-        if not ticker:
-            continue
-        rows.append({
-            "ticker": ticker,
-            "name": str(row.get("Security", "")),
-            "exchange": str(row.get("Headquarters Location", "")),
-            "sector": str(row.get("GICS Sector", "")),
-            "industry": str(row.get("GICS Sub-Industry", "")),
-        })
-    return rows
+def load_russell1000() -> list[dict]:
+    """
+    Fetch current Russell 1000 constituents from iShares IWB ETF holdings CSV.
+    Returns list of {ticker, name, exchange, sector, industry}.
+    """
+    return _load_ishares_holdings("IWB")
 
 
-def _normalise_fmp_row(row: dict) -> dict:
-    return {
-        "ticker": row.get("symbol", "").replace(".", "-").strip(),
-        "name": row.get("name", ""),
-        "exchange": row.get("exchangeShortName", ""),
-        "sector": row.get("sector", ""),
-        "industry": row.get("subSector", ""),
-    }
+def load_russell3000() -> list[dict]:
+    """
+    Fetch current Russell 3000 constituents from iShares IWV ETF holdings CSV.
+    Returns list of {ticker, name, exchange, sector, industry}.
+    """
+    return _load_ishares_holdings("IWV")
 
+
+# Universe → loader dispatch table
+_UNIVERSE_LOADERS = {
+    "sp500":       load_sp500,
+    "russell1000": load_russell1000,
+    "russell3000": load_russell3000,
+}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# refresh / get_active_tickers
+# ─────────────────────────────────────────────────────────────────────────────
 
 def refresh(universe: str = "sp500") -> dict:
     """
     Upsert current constituents into securities + security_universe_tags.
-    Marks delistings as active=0. Also loads sector ETFs and macro instruments.
+    Marks delistings as active=0 only when the ticker has left all universes.
+    Also refreshes sector ETFs, macro instruments, and index benchmarks.
     Returns {added, removed, unchanged}.
     """
+    if universe not in _UNIVERSE_LOADERS:
+        raise ValueError(
+            f"Unknown universe '{universe}'. Valid options: {list(_UNIVERSE_LOADERS)}"
+        )
+
     today = date.today().isoformat()
-    constituents = load_sp500()
+    constituents = _UNIVERSE_LOADERS[universe]()
     current_tickers = {r["ticker"] for r in constituents}
 
-    # Track changes
     added = removed = unchanged = 0
 
     conn = connection.get_connection()
@@ -104,10 +127,11 @@ def refresh(universe: str = "sp500") -> dict:
                        SET name=?, exchange=?, sector=?, industry=?,
                            security_type='equity', active=1, updated_at=?
                        WHERE ticker=?""",
-                    (row["name"], row["exchange"], row["sector"], row["industry"], today, ticker),
+                    (row["name"], row["exchange"], row["sector"],
+                     row["industry"], today, ticker),
                 )
                 if existing["active"] == 0:
-                    added += 1  # re-added after delisting
+                    added += 1
                 else:
                     unchanged += 1
             else:
@@ -122,12 +146,12 @@ def refresh(universe: str = "sp500") -> dict:
                 added += 1
 
             conn.execute(
-                """INSERT OR IGNORE INTO security_universe_tags (ticker, tag, added_date)
-                   VALUES (?,?,?)""",
+                "INSERT OR IGNORE INTO security_universe_tags (ticker, tag, added_date) VALUES (?,?,?)",
                 (ticker, universe, today),
             )
 
-        # Detect removals: in DB with this tag but absent from current fetch
+        # Detect removals: in DB tagged to this universe but gone from current fetch.
+        # Only set active=0 if the ticker has no remaining universe memberships.
         db_tickers = {
             r[0] for r in conn.execute(
                 "SELECT s.ticker FROM securities s "
@@ -137,14 +161,21 @@ def refresh(universe: str = "sp500") -> dict:
             ).fetchall()
         }
         for gone in db_tickers - current_tickers:
-            conn.execute(
-                "UPDATE securities SET active=0, updated_at=? WHERE ticker=?",
-                (today, gone),
-            )
+            other_universes = conn.execute(
+                "SELECT COUNT(*) FROM security_universe_tags WHERE ticker=? AND tag!=?",
+                (gone, universe),
+            ).fetchone()[0]
+            if other_universes == 0:
+                conn.execute(
+                    "UPDATE securities SET active=0, updated_at=? WHERE ticker=?",
+                    (today, gone),
+                )
+                logger.info("Marked %s inactive (removed from %s, no other universes)", gone, universe)
+            else:
+                logger.debug("Skipped deactivation of %s — still in other universes", gone)
             removed += 1
-            logger.info("Marked %s as inactive (removed from %s)", gone, universe)
 
-        # Load sector ETFs
+        # Refresh ETF/macro/benchmark instruments (same for every universe refresh)
         for sector, etf_ticker in config.SECTOR_ETFS.items():
             _upsert_instrument(conn, etf_ticker, f"{sector} ETF", "etf", today)
             conn.execute(
@@ -152,7 +183,6 @@ def refresh(universe: str = "sp500") -> dict:
                 (etf_ticker, "etf", today),
             )
 
-        # Load macro instruments
         for label, macro_ticker in config.MACRO_INSTRUMENTS.items():
             _upsert_instrument(conn, macro_ticker, label.upper(), "etf", today)
             conn.execute(
@@ -160,7 +190,6 @@ def refresh(universe: str = "sp500") -> dict:
                 (macro_ticker, "macro", today),
             )
 
-        # Load index benchmarks
         for label, index_ticker in config.INDEX_BENCHMARKS.items():
             _upsert_instrument(conn, index_ticker, label.upper(), "etf", today)
             conn.execute(
@@ -172,28 +201,16 @@ def refresh(universe: str = "sp500") -> dict:
     finally:
         conn.close()
 
-    logger.info("security_master.refresh: added=%d removed=%d unchanged=%d", added, removed, unchanged)
+    logger.info(
+        "security_master.refresh(%s): added=%d removed=%d unchanged=%d",
+        universe, added, removed, unchanged,
+    )
     return {"added": added, "removed": removed, "unchanged": unchanged}
-
-
-def _upsert_instrument(conn, ticker: str, name: str, security_type: str, today: str) -> None:
-    existing = conn.execute("SELECT ticker FROM securities WHERE ticker=?", (ticker,)).fetchone()
-    if existing:
-        conn.execute(
-            "UPDATE securities SET name=?, security_type=?, active=1, updated_at=? WHERE ticker=?",
-            (name, security_type, today, ticker),
-        )
-    else:
-        conn.execute(
-            """INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at)
-               VALUES (?,?,?,1,?,?)""",
-            (ticker, name, security_type, today, today),
-        )
 
 
 def get_active_tickers(universe: str = "sp500", security_type: str = None) -> list[str]:
     """
-    Return list of active ticker strings for a given universe tag.
+    Return active ticker strings for a given universe tag.
     Optionally filter by security_type (equity / etf).
     """
     if security_type:
@@ -213,3 +230,135 @@ def get_active_tickers(universe: str = "sp500", security_type: str = None) -> li
             (universe,),
         )
     return [r["ticker"] for r in rows]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# iShares CSV loader
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _load_ishares_holdings(etf_ticker: str) -> list[dict]:
+    """
+    Download and parse an iShares ETF holdings CSV.
+    Filters to equity rows; normalises ticker and sector names.
+    Raises on HTTP error or unrecognised CSV format.
+    """
+    url = _ISHARES_URLS[etf_ticker]
+    try:
+        resp = requests.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; investing-tool/1.0)"},
+            timeout=60,
+        )
+        resp.raise_for_status()
+    except Exception as exc:
+        logger.error("iShares %s holdings fetch failed: %s", etf_ticker, exc)
+        raise
+
+    lines = resp.text.splitlines()
+
+    # Find the header row — the line that contains the column called "Ticker"
+    header_idx = None
+    for i, line in enumerate(lines):
+        # Match quoted or unquoted "Ticker" as a field
+        if "Ticker" in line and ("Name" in line or "Asset Class" in line):
+            header_idx = i
+            break
+
+    if header_idx is None:
+        raise ValueError(
+            f"Could not find data header in iShares {etf_ticker} CSV. "
+            "BlackRock may have changed their format."
+        )
+
+    df = pd.read_csv(io.StringIO("\n".join(lines[header_idx:])))
+
+    # Keep only equity rows (filter out cash, futures, etc.)
+    if "Asset Class" in df.columns:
+        df = df[df["Asset Class"].str.strip().str.lower() == "equity"]
+
+    rows = []
+    for _, row in df.iterrows():
+        ticker = _norm_ticker(row.get("Ticker", ""))
+        if not ticker:
+            continue
+        rows.append({
+            "ticker":   ticker,
+            "name":     str(row.get("Name", "")).strip(),
+            "exchange": str(row.get("Exchange", "")).strip(),
+            "sector":   _norm_sector(row.get("Sector", "")),
+            "industry": "",  # iShares doesn't publish sub-industry
+        })
+
+    logger.info("iShares %s: parsed %d equity rows", etf_ticker, len(rows))
+    return rows
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# S&P 500 helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _load_sp500_wikipedia() -> list[dict]:
+    resp = requests.get(
+        "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
+        headers={"User-Agent": "Mozilla/5.0 (compatible; investing-tool/1.0)"},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    tables = pd.read_html(io.StringIO(resp.text))
+    df = tables[0]
+    rows = []
+    for _, row in df.iterrows():
+        ticker = str(row.get("Symbol", "")).replace(".", "-").strip()
+        if not ticker:
+            continue
+        rows.append({
+            "ticker":   ticker,
+            "name":     str(row.get("Security", "")),
+            "exchange": str(row.get("Headquarters Location", "")),
+            "sector":   _norm_sector(row.get("GICS Sector", "")),
+            "industry": str(row.get("GICS Sub-Industry", "")),
+        })
+    return rows
+
+
+def _normalise_fmp_row(row: dict) -> dict:
+    return {
+        "ticker":   row.get("symbol", "").replace(".", "-").strip(),
+        "name":     row.get("name", ""),
+        "exchange": row.get("exchangeShortName", ""),
+        "sector":   _norm_sector(row.get("sector", "")),
+        "industry": row.get("subSector", ""),
+    }
+
+
+def _upsert_instrument(conn, ticker: str, name: str, security_type: str, today: str) -> None:
+    existing = conn.execute(
+        "SELECT ticker FROM securities WHERE ticker=?", (ticker,)
+    ).fetchone()
+    if existing:
+        conn.execute(
+            "UPDATE securities SET name=?, security_type=?, active=1, updated_at=? WHERE ticker=?",
+            (name, security_type, today, ticker),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at) "
+            "VALUES (?,?,?,1,?,?)",
+            (ticker, name, security_type, today, today),
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Shared normalization helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _norm_ticker(val) -> str:
+    """Strip, replace dots with dashes, discard placeholder values."""
+    t = str(val).strip().replace(".", "-")
+    return "" if t in ("-", "nan", "") else t
+
+
+def _norm_sector(val) -> str:
+    """Normalise sector names to match config.SECTOR_ETFS keys."""
+    s = str(val).strip()
+    return _SECTOR_NAME_MAP.get(s, s)
