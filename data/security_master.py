@@ -21,16 +21,18 @@ logger = logging.getLogger(__name__)
 
 _FMP_BASE = "https://financialmodelingprep.com/api"
 
-# iShares ETF holdings CSV URLs (BlackRock publishes daily, no auth required)
+# iShares ETF holdings CSV URLs (BlackRock publishes daily, no auth required).
+# BlackRock retired the old /<id>.ajax?fileType=csv links; holdings now come
+# from this document API, keyed by portfolioId (not the ticker).
+_ISHARES_DOC_API = (
+    "https://www.blackrock.com/varnish-api/blk-one01-product-data/product-data"
+    "/api/v1/get-fund-document?appType=PRODUCT_PAGE&appSubType=ISHARES"
+    "&targetSite=us-ishares&locale=en_US&userType=individual&component=holdings"
+    "&portfolioId={portfolio_id}"
+)
 _ISHARES_URLS = {
-    "IWB": (
-        "https://www.ishares.com/us/products/239707/ISHARES-RUSSELL-1000-ETF"
-        "/1467271812596.ajax?fileType=csv&fileName=IWB_holdings&dataType=fund"
-    ),
-    "IWV": (
-        "https://www.ishares.com/us/products/239709/ISHARES-RUSSELL-3000-ETF"
-        "/1467271812596.ajax?fileType=csv&fileName=IWV_holdings&dataType=fund"
-    ),
+    "IWB": _ISHARES_DOC_API.format(portfolio_id="239707"),  # iShares Russell 1000 ETF
+    "IWV": _ISHARES_DOC_API.format(portfolio_id="239714"),  # iShares Russell 3000 ETF
 }
 
 # iShares uses "Information Technology"; config.SECTOR_ETFS uses "Technology"

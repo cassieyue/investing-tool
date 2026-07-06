@@ -218,14 +218,15 @@ def test_load_russell1000_parses_equity_rows(tmp_db):
 
 
 def test_load_russell3000_uses_iwv_url(tmp_db):
-    """load_russell3000 fetches from the IWV URL, not IWB."""
+    """load_russell3000 fetches from the IWV portfolioId, not IWB's."""
     import data.security_master as sm
     with patch.object(sm, "requests") as mock_req:
         mock_req.get.return_value = _mock_ishares_response(_FAKE_ISHARES_CSV)
         sm.load_russell3000()
         called_url = mock_req.get.call_args[0][0]
 
-    assert "IWV" in called_url or "239709" in called_url
+    assert called_url == sm._ISHARES_URLS["IWV"]
+    assert called_url != sm._ISHARES_URLS["IWB"]
 
 
 def test_ishares_normalises_information_technology_sector(tmp_db):
