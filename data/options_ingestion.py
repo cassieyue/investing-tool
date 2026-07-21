@@ -39,3 +39,42 @@ def _kept_expirations(available: list[str], as_of: date, max_days_out: int) -> l
         if as_of <= exp_date <= cutoff:
             kept.append(exp_str)
     return kept
+
+
+def _chain_rows(
+    ticker: str, expiration: str, option_type: str, df: pd.DataFrame, snapshot_date: str
+) -> list[tuple]:
+    """Convert a yfinance calls/puts DataFrame into DB row tuples."""
+    rows = []
+    for _, r in df.iterrows():
+        rows.append((
+            ticker,
+            expiration,
+            option_type,
+            _safe_float(r.get("strike")),
+            _safe_float(r.get("lastPrice")),
+            _safe_float(r.get("bid")),
+            _safe_float(r.get("ask")),
+            _safe_int(r.get("volume")),
+            _safe_int(r.get("openInterest")),
+            _safe_float(r.get("impliedVolatility")),
+            1 if bool(r.get("inTheMoney")) else 0,
+            snapshot_date,
+        ))
+    return rows
+
+
+def _safe_float(val) -> float | None:
+    try:
+        f = float(val)
+        return f if not pd.isna(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_int(val) -> int | None:
+    try:
+        f = float(val)
+        return int(f) if not pd.isna(f) else None
+    except (TypeError, ValueError):
+        return None

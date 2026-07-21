@@ -64,3 +64,39 @@ def test_kept_expirations_includes_expiration_on_as_of_date():
     available = ["2026-07-21"]
     kept = _kept_expirations(available, date(2026, 7, 21), 30)
     assert kept == ["2026-07-21"]
+
+
+# ── _chain_rows ──────────────────────────────────────────────────────────────
+
+def test_chain_rows_converts_calls_dataframe():
+    from data.options_ingestion import _chain_rows
+    df = pd.DataFrame([
+        {"strike": 180.0, "lastPrice": 4.5, "bid": 4.4, "ask": 4.6,
+         "volume": 120, "openInterest": 500, "impliedVolatility": 0.28,
+         "inTheMoney": False},
+    ])
+    rows = _chain_rows("XLK", "2026-08-07", "call", df, "2026-07-21")
+    assert rows == [
+        ("XLK", "2026-08-07", "call", 180.0, 4.5, 4.4, 4.6, 120, 500, 0.28, 0, "2026-07-21")
+    ]
+
+
+def test_chain_rows_handles_missing_volume_and_open_interest():
+    from data.options_ingestion import _chain_rows
+    df = pd.DataFrame([
+        {"strike": 200.0, "lastPrice": 1.0, "bid": 0.9, "ask": 1.1,
+         "volume": float("nan"), "openInterest": float("nan"),
+         "impliedVolatility": 0.35, "inTheMoney": True},
+    ])
+    rows = _chain_rows("XLK", "2026-08-07", "call", df, "2026-07-21")
+    assert rows[0][7] is None    # volume
+    assert rows[0][8] is None    # open_interest
+    assert rows[0][10] == 1      # in_the_money
+
+
+def test_chain_rows_returns_empty_list_for_empty_dataframe():
+    from data.options_ingestion import _chain_rows
+    df = pd.DataFrame(columns=["strike", "lastPrice", "bid", "ask", "volume",
+                                "openInterest", "impliedVolatility", "inTheMoney"])
+    rows = _chain_rows("XLK", "2026-08-07", "put", df, "2026-07-21")
+    assert rows == []
