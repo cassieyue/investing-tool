@@ -118,9 +118,17 @@ def refresh(universe: str = "sp500", max_days_out: int = 30) -> dict:
                 rows.extend(_chain_rows(ticker, expiration, "call", chain.calls, snapshot_date))
                 rows.extend(_chain_rows(ticker, expiration, "put", chain.puts, snapshot_date))
 
-            connection.execute("DELETE FROM options_chains WHERE ticker=?", (ticker,))
-            if rows:
-                connection.executemany(_UPSERT_OPTIONS, rows)
+            # Delete + insert must be one atomic transaction: if the insert
+            # raises (e.g. a bad row), closing without commit() implicitly
+            # rolls back the DELETE too, so the ticker's prior rows survive.
+            conn = connection.get_connection()
+            try:
+                conn.execute("DELETE FROM options_chains WHERE ticker=?", (ticker,))
+                if rows:
+                    conn.executemany(_UPSERT_OPTIONS, rows)
+                conn.commit()
+            finally:
+                conn.close()
 
             tickers_processed += 1
             contracts_loaded += len(rows)

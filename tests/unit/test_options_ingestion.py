@@ -228,3 +228,54 @@ def test_refresh_replaces_prior_rows_on_rerun(tmp_db):
         "SELECT * FROM options_chains WHERE ticker='EEE'", db_path=tmp_db
     )
     assert len(rows) == 2  # 1 call + 1 put, not duplicated by the second run
+
+
+def test_refresh_preserves_prior_rows_when_insert_fails(tmp_db):
+    """
+    A ticker's second refresh() gets a malformed chain (strike=None), which
+    violates options_chains.strike's NOT NULL constraint and raises inside
+    executemany. The delete + insert must be atomic: the ticker is still
+    marked failed, but its previously-good rows must NOT be lost.
+    """
+    _seed_security("FFF", tmp_db)
+    good_ticker = _FakeYfTicker(
+        options=("2026-07-31",), chains={"2026-07-31": _one_row_chain()}
+    )
+
+    bad_calls = pd.DataFrame([
+        {"strike": None, "lastPrice": 2.0, "bid": 1.9, "ask": 2.1, "volume": 10,
+         "openInterest": 50, "impliedVolatility": 0.3, "inTheMoney": False},
+    ])
+    bad_puts = pd.DataFrame(columns=[
+        "strike", "lastPrice", "bid", "ask", "volume", "openInterest",
+        "impliedVolatility", "inTheMoney",
+    ])
+    bad_ticker = _FakeYfTicker(
+        options=("2026-07-31",),
+        chains={"2026-07-31": _FakeChain(bad_calls, bad_puts)},
+    )
+
+    with patch("data.options_ingestion.security_master.get_active_tickers",
+               return_value=["FFF"]), \
+         patch("data.options_ingestion.yf.Ticker", return_value=good_ticker), \
+         patch("data.options_ingestion.date") as mock_date:
+        mock_date.today.return_value = date(2026, 7, 21)
+        from data.options_ingestion import refresh
+        first = refresh(universe="sp500", max_days_out=30)
+
+    assert first == {"tickers_processed": 1, "contracts_loaded": 2, "failed": []}
+
+    with patch("data.options_ingestion.security_master.get_active_tickers",
+               return_value=["FFF"]), \
+         patch("data.options_ingestion.yf.Ticker", return_value=bad_ticker), \
+         patch("data.options_ingestion.date") as mock_date:
+        mock_date.today.return_value = date(2026, 7, 21)
+        from data.options_ingestion import refresh
+        second = refresh(universe="sp500", max_days_out=30)
+
+    assert second["failed"] == ["FFF"]
+
+    rows = connection.fetchall(
+        "SELECT * FROM options_chains WHERE ticker='FFF'", db_path=tmp_db
+    )
+    assert len(rows) == 2  # original good rows preserved, not lost
