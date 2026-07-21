@@ -30,3 +30,37 @@ def test_options_chains_table_has_expected_columns(tmp_db):
         "snapshot_date",
     }
     assert expected.issubset(columns)
+
+
+# ── _kept_expirations ──────────────────────────────────────────────────────────
+
+def test_kept_expirations_filters_by_day_window():
+    from datetime import date
+    from data.options_ingestion import _kept_expirations
+    available = ["2026-07-22", "2026-07-31", "2026-08-07", "2026-08-25", "2026-11-20"]
+    kept = _kept_expirations(available, date(2026, 7, 21), 30)
+    assert kept == ["2026-07-22", "2026-07-31", "2026-08-07"]
+
+
+def test_kept_expirations_excludes_past_dates():
+    from datetime import date
+    from data.options_ingestion import _kept_expirations
+    available = ["2026-07-10", "2026-07-25"]
+    kept = _kept_expirations(available, date(2026, 7, 21), 30)
+    assert kept == ["2026-07-25"]
+
+
+def test_kept_expirations_empty_when_none_within_window():
+    from datetime import date
+    from data.options_ingestion import _kept_expirations
+    available = ["2026-12-01"]
+    kept = _kept_expirations(available, date(2026, 7, 21), 30)
+    assert kept == []
+
+
+def test_kept_expirations_includes_expiration_on_as_of_date():
+    from datetime import date
+    from data.options_ingestion import _kept_expirations
+    available = ["2026-07-21"]
+    kept = _kept_expirations(available, date(2026, 7, 21), 30)
+    assert kept == ["2026-07-21"]
