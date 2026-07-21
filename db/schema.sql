@@ -49,6 +49,22 @@ CREATE TABLE IF NOT EXISTS prices (
     PRIMARY KEY (ticker, date)
 );
 
+CREATE TABLE IF NOT EXISTS options_chains (
+    ticker              TEXT NOT NULL REFERENCES securities(ticker),
+    expiration          TEXT NOT NULL,   -- YYYY-MM-DD
+    option_type         TEXT NOT NULL,   -- call / put
+    strike              REAL NOT NULL,
+    last_price          REAL,
+    bid                 REAL,
+    ask                 REAL,
+    volume              INTEGER,
+    open_interest       INTEGER,
+    implied_volatility  REAL,
+    in_the_money        INTEGER,         -- 1 / 0
+    snapshot_date       TEXT NOT NULL,   -- date this row was last refreshed
+    PRIMARY KEY (ticker, expiration, option_type, strike)
+);
+
 -- ─────────────────────────────────────────────────────────────────
 -- FUNDAMENTAL DATA
 -- ─────────────────────────────────────────────────────────────────
@@ -228,6 +244,12 @@ CREATE INDEX IF NOT EXISTS idx_alerts_undelivered
 
 CREATE INDEX IF NOT EXISTS idx_fred_series
     ON fred_data(series_id, date DESC);
+
+CREATE INDEX IF NOT EXISTS idx_options_chains_ticker
+    ON options_chains(ticker, expiration);
+
+CREATE INDEX IF NOT EXISTS idx_options_chains_snapshot
+    ON options_chains(snapshot_date DESC);
 
 CREATE INDEX IF NOT EXISTS idx_screener_runs_date
     ON screener_runs(run_date DESC, profile);
