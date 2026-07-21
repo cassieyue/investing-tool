@@ -78,3 +78,77 @@ def _safe_int(val) -> int | None:
         return int(f) if not pd.isna(f) else None
     except (TypeError, ValueError):
         return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Orchestration
+# ─────────────────────────────────────────────────────────────────────────────
+
+_UPSERT_OPTIONS = """
+INSERT OR REPLACE INTO options_chains
+    (ticker, expiration, option_type, strike, last_price, bid, ask,
+     volume, open_interest, implied_volatility, in_the_money, snapshot_date)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+"""
+
+
+def refresh(universe: str = "sp500", max_days_out: int = 30) -> dict:
+    """
+    Upsert a snapshot of near-term calls + puts for every active ticker in
+    universe. Each ticker's prior rows are deleted before its fresh rows are
+    inserted — this is a point-in-time snapshot, not a historical log.
+    Returns {tickers_processed, contracts_loaded, failed}.
+    """
+    tickers = security_master.get_active_tickers(universe=universe, security_type="equity")
+    today = date.today()
+    snapshot_date = today.isoformat()
+
+    tickers_processed = 0
+    contracts_loaded = 0
+    failed = []
+
+    for i, ticker in enumerate(tickers):
+        try:
+            yf_ticker = yf.Ticker(ticker)
+            kept = _kept_expirations(list(yf_ticker.options), today, max_days_out)
+
+            rows = []
+            for expiration in kept:
+                chain = yf_ticker.option_chain(expiration)
+                rows.extend(_chain_rows(ticker, expiration, "call", chain.calls, snapshot_date))
+                rows.extend(_chain_rows(ticker, expiration, "put", chain.puts, snapshot_date))
+
+            connection.execute("DELETE FROM options_chains WHERE ticker=?", (ticker,))
+            if rows:
+                connection.executemany(_UPSERT_OPTIONS, rows)
+
+            tickers_processed += 1
+            contracts_loaded += len(rows)
+
+        except Exception as exc:
+            logger.warning("options_ingestion failed for %s: %s", ticker, exc)
+            _log_alert("api_error", ticker, f"options refresh failed: {exc}")
+            failed.append(ticker)
+
+        if (i + 1) % 50 == 0:
+            logger.info("options_ingestion: processed %d/%d tickers", i + 1, len(tickers))
+
+    logger.info(
+        "options_ingestion.refresh(%s): tickers_processed=%d contracts_loaded=%d failed=%d",
+        universe, tickers_processed, contracts_loaded, len(failed),
+    )
+    return {
+        "tickers_processed": tickers_processed,
+        "contracts_loaded": contracts_loaded,
+        "failed": failed,
+    }
+
+
+def _log_alert(alert_type: str, ticker: str | None, message: str) -> None:
+    try:
+        connection.execute(
+            "INSERT INTO alerts (date, ticker, alert_type, message, delivered) VALUES (?,?,?,?,0)",
+            (date.today().isoformat(), ticker, alert_type, message),
+        )
+    except Exception:
+        pass
