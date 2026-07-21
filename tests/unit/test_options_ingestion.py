@@ -279,3 +279,50 @@ def test_refresh_preserves_prior_rows_when_insert_fails(tmp_db):
         "SELECT * FROM options_chains WHERE ticker='FFF'", db_path=tmp_db
     )
     assert len(rows) == 2  # original good rows preserved, not lost
+
+
+# ── get_chain ─────────────────────────────────────────────────────────────────
+
+def _seed_chain_row(tmp_db, ticker, expiration, option_type, strike):
+    connection.execute(
+        "INSERT INTO options_chains "
+        "(ticker, expiration, option_type, strike, last_price, bid, ask, "
+        " volume, open_interest, implied_volatility, in_the_money, snapshot_date) "
+        "VALUES (?,?,?,?,2.0,1.9,2.1,10,50,0.3,0,'2026-07-21')",
+        (ticker, expiration, option_type, strike),
+        db_path=tmp_db,
+    )
+
+
+def test_get_chain_filters_by_ticker(tmp_db):
+    _seed_security("FFF", tmp_db)
+    _seed_security("GGG", tmp_db)
+    _seed_chain_row(tmp_db, "FFF", "2026-07-31", "call", 100.0)
+    _seed_chain_row(tmp_db, "GGG", "2026-07-31", "call", 200.0)
+
+    from data.options_ingestion import get_chain
+    rows = get_chain("FFF")
+
+    assert len(rows) == 1
+    assert rows[0]["ticker"] == "FFF"
+    assert rows[0]["strike"] == 100.0
+
+
+def test_get_chain_filters_by_expiration_when_given(tmp_db):
+    _seed_security("HHH", tmp_db)
+    _seed_chain_row(tmp_db, "HHH", "2026-07-31", "call", 100.0)
+    _seed_chain_row(tmp_db, "HHH", "2026-08-07", "call", 105.0)
+
+    from data.options_ingestion import get_chain
+    rows = get_chain("HHH", expiration="2026-08-07")
+
+    assert len(rows) == 1
+    assert rows[0]["expiration"] == "2026-08-07"
+
+
+def test_get_chain_returns_empty_list_when_no_rows(tmp_db):
+    _seed_security("III", tmp_db)
+    from data.options_ingestion import get_chain
+    rows = get_chain("III")
+
+    assert rows == []

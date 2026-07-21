@@ -160,3 +160,27 @@ def _log_alert(alert_type: str, ticker: str | None, message: str) -> None:
         )
     except Exception:
         pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Read-only query helper
+# ─────────────────────────────────────────────────────────────────────────────
+
+def get_chain(ticker: str, expiration: str = None) -> list[dict]:
+    """
+    Read stored snapshot rows for ticker, optionally filtered to one
+    expiration. No network calls — reads options_chains only.
+    """
+    if expiration:
+        rows = connection.fetchall(
+            "SELECT * FROM options_chains WHERE ticker=? AND expiration=? "
+            "ORDER BY option_type, strike",
+            (ticker, expiration),
+        )
+    else:
+        rows = connection.fetchall(
+            "SELECT * FROM options_chains WHERE ticker=? "
+            "ORDER BY expiration, option_type, strike",
+            (ticker,),
+        )
+    return [dict(r) for r in rows]
