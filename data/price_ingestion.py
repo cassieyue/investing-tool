@@ -35,8 +35,12 @@ def bulk_load(tickers: list[str], years: int = 5) -> dict:
     batches = [tickers[i:i + _BATCH_SIZE] for i in range(0, len(tickers), _BATCH_SIZE)]
     logger.info("bulk_load: %d tickers, %d batches", len(tickers), len(batches))
 
+    end = date.today().isoformat()
+    start = (date.today() - timedelta(days=years * 366)).isoformat()
+
     for batch_idx, batch in enumerate(batches):
         logger.debug("batch %d/%d (%d tickers)", batch_idx + 1, len(batches), len(batch))
+        zero_tickers = batch
         try:
             df = yf.download(
                 tickers=" ".join(batch),
@@ -45,29 +49,25 @@ def bulk_load(tickers: list[str], years: int = 5) -> dict:
                 progress=False,
                 threads=False,
             )
-            if df.empty:
-                failed.extend(batch)
-                continue
-
-            rows, zero_tickers = _reshape_yfinance(df, batch)
-            if rows:
-                connection.executemany(_UPSERT_PRICES, rows)
-                loaded += len(rows)
-
-            # FMP fallback for any ticker yfinance returned nothing for
-            end = date.today().isoformat()
-            start = (date.today() - timedelta(days=years * 366)).isoformat()
-            for ticker in zero_tickers:
-                fmp_rows = _load_fmp_fallback(ticker, start, end)
-                if fmp_rows:
-                    connection.executemany(_UPSERT_PRICES, fmp_rows)
-                    loaded += len(fmp_rows)
-                else:
-                    failed.append(ticker)
+            if not df.empty:
+                rows, zero_tickers = _reshape_yfinance(df, batch)
+                if rows:
+                    connection.executemany(_UPSERT_PRICES, rows)
+                    loaded += len(rows)
 
         except Exception as exc:
-            logger.warning("yfinance batch failed: %s", exc)
-            failed.extend(batch)
+            logger.warning("yfinance batch failed: %s — falling back to FMP per-ticker", exc)
+            zero_tickers = batch
+
+        # FMP fallback for any ticker yfinance returned nothing for — whether the
+        # whole batch call failed/came back empty, or just individual tickers within it
+        for ticker in zero_tickers:
+            fmp_rows = _load_fmp_fallback(ticker, start, end)
+            if fmp_rows:
+                connection.executemany(_UPSERT_PRICES, fmp_rows)
+                loaded += len(fmp_rows)
+            else:
+                failed.append(ticker)
 
     logger.info("bulk_load done: loaded=%d failed=%d", loaded, len(failed))
     return {"loaded": loaded, "failed": failed}
@@ -100,7 +100,7 @@ def incremental_update(tickers: list[str], as_of_date: str) -> dict:
             df = yf.download(
                 tickers=ticker,
                 start=start,
-                end=as_of_date,
+                end=_next_calendar_day(as_of_date),
                 auto_adjust=False,
                 progress=False,
             )

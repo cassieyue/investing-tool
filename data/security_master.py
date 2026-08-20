@@ -40,6 +40,25 @@ _SECTOR_NAME_MAP = {
     "Information Technology": "Technology",
 }
 
+# iShares' raw CSV omits the separator for these legacy dual-class tickers
+# (e.g. "BRKB" instead of "BRK.B") — yfinance requires the dash form.
+_DUAL_CLASS_TICKER_FIX = {
+    "BRKB": "BRK-B",
+    "BFA": "BF-A",
+    "BFB": "BF-B",
+    "GEFB": "GEF-B",
+    "HEIA": "HEI-A",
+    "LENB": "LEN-B",
+    "MOGA": "MOG-A",
+    "UHALB": "UHAL-B",
+}
+
+# Exchange values marking a non-tradable CVR/escrow stub, not a real listed security
+_NON_TRADABLE_EXCHANGES = {
+    "no market (e.g. unlisted)",
+    "non-nms quotation service (nnqs)",
+}
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Public loaders
@@ -163,6 +182,12 @@ def refresh(universe: str = "sp500") -> dict:
             ).fetchall()
         }
         for gone in db_tickers - current_tickers:
+            # Drop this universe's tag immediately so it can't linger as a stale
+            # "other universe" membership the next time a different universe refreshes.
+            conn.execute(
+                "DELETE FROM security_universe_tags WHERE ticker=? AND tag=?",
+                (gone, universe),
+            )
             other_universes = conn.execute(
                 "SELECT COUNT(*) FROM security_universe_tags WHERE ticker=? AND tag!=?",
                 (gone, universe),
@@ -174,7 +199,7 @@ def refresh(universe: str = "sp500") -> dict:
                 )
                 logger.info("Marked %s inactive (removed from %s, no other universes)", gone, universe)
             else:
-                logger.debug("Skipped deactivation of %s — still in other universes", gone)
+                logger.debug("Skipped deactivation of %s — still tagged to another universe", gone)
             removed += 1
 
         # Refresh ETF/macro/benchmark instruments (same for every universe refresh)
@@ -280,13 +305,20 @@ def _load_ishares_holdings(etf_ticker: str) -> list[dict]:
 
     rows = []
     for _, row in df.iterrows():
+        name = str(row.get("Name", "")).strip()
+        exchange = str(row.get("Exchange", "")).strip()
+        name_tokens = name.upper().replace("-", " ").split()
+        is_cvr_or_escrow = name_tokens and name_tokens[-1] in ("CVR", "ESCROW")
+        if exchange.lower() in _NON_TRADABLE_EXCHANGES or is_cvr_or_escrow:
+            continue
+
         ticker = _norm_ticker(row.get("Ticker", ""))
         if not ticker:
             continue
         rows.append({
             "ticker":   ticker,
-            "name":     str(row.get("Name", "")).strip(),
-            "exchange": str(row.get("Exchange", "")).strip(),
+            "name":     name,
+            "exchange": exchange,
             "sector":   _norm_sector(row.get("Sector", "")),
             "industry": "",  # iShares doesn't publish sub-industry
         })
@@ -355,9 +387,11 @@ def _upsert_instrument(conn, ticker: str, name: str, security_type: str, today: 
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _norm_ticker(val) -> str:
-    """Strip, replace dots with dashes, discard placeholder values."""
+    """Strip, replace dots with dashes, discard placeholder values, fix known dual-class tickers."""
     t = str(val).strip().replace(".", "-")
-    return "" if t in ("-", "nan", "") else t
+    if t in ("-", "nan", ""):
+        return ""
+    return _DUAL_CLASS_TICKER_FIX.get(t, t)
 
 
 def _norm_sector(val) -> str:
