@@ -1,9 +1,61 @@
 # Development Plan — Investment Tool
-> Version: 1.1 | Created: 2026-06-22 | Updated: 2026-06-22 | Status: Active
-> Tech spec: `dev/tech-spec.md` | Arch: `dev/arch-design.md` v1.1
-> Roadmap milestone: M1 (Wks 1–7) → M2 (Wks 8–10) → M3 (Wks 11–13)
+> Version: 1.2 | Created: 2026-06-22 | Updated: 2026-08-19 | Status: Active
+> Tech spec: `dev/tech-spec.md` v1.1 | Arch: `dev/arch-design.md` v1.2
+> Roadmap milestone: Phase 0 (Security Master Foundation) → M1 (Wks 1–7) → M2 (Wks 8–10) → M3 (Wks 11–13)
 
 Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
+
+---
+
+## Phase 0 — Security Master Foundation (2026-08-19 addendum)
+
+> Precedes M1 per `pm/roadmap.md`'s "Now" phase. Scoped to `pm/prd.md` FR-001–FR-007 / `dev/tech-spec.md` §22 / `dev/arch-design.md` §11.
+> Gate before resuming M1–M3: all P0 tasks below pass acceptance criteria, and automation runs unattended for 1 full week (verified via `job_log`).
+
+### Track A — Universe expansion (FR-001, FR-004)
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| 0.1 | Write `load_all_us_equity()` + `load_all_us_etfs()` in `data/security_master.py` | M | `data/security_master.py` | NASDAQ Trader files; `[WRUZ]$` suffix filter; verify dual-class ticker formatting independently (ADR-09) |
+| 0.2 | Register `all_us_equity` in `_UNIVERSE_LOADERS`; run `refresh(universe="all_us_equity")` once manually | S | — | Confirms stale-tag deactivation logic (fixed this session) generalizes to a 4th universe |
+| 0.3 | Extend `tests/unit/test_security_master.py` for the two new loaders | S | `tests/unit/test_security_master.py` | Mock NASDAQ Trader HTTP responses; assert suffix filter + ETF flag mapping |
+
+### Track B — Fundamentals coverage (FR-002)
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| 0.4 | Update `jobs/monthly.py` (Track C) to call `financial_ingestion.refresh()` against the full active equity list, not just `sp500` | S | `jobs/monthly.py` | No code change needed inside `financial_ingestion.py` itself — `max_tickers` budget param already exists |
+| 0.5 | Decide + document per-run `max_tickers` budget for full-universe fundamentals given yfinance rate-limit risk (no FMP — ADR-12) | S | `pm/prd.md` Open Question #1 resolution | Resolved: no FMP key needed; budget now tuned against yfinance throughput, not API tier cost — phase rollout `sp500`/`russell1000` → `all_us_equity` |
+
+### Track C — Automation & scheduling (FR-003)
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| 0.6 | Write `jobs/weekly.py` (specced in `dev/tech-spec.md` §18, never built) | M | `jobs/weekly.py` | Was already fully designed — implementation only, no new design work |
+| 0.7 | Write `jobs/monthly.py` (security master + fund enrichment + estimates) | M | `jobs/monthly.py` | Per `dev/tech-spec.md` §22.4 |
+| 0.8 | Write `jobs/health_check.py` — staleness alerting against `job_log` | S | `jobs/health_check.py` | Per `dev/tech-spec.md` §22.5; this is the piece that was missing entirely and let the 44-day outage go unnoticed |
+| 0.9 | Write 4 `launchd` `.plist` files (decided over cron per ADR-11 — catches up missed runs on wake) and install with `launchctl load` | S | `~/Library/LaunchAgents/com.cassiayue.investing-tool.*.plist` | Per `dev/arch-design.md` §11.4; actually run `launchctl load` for each — the v1 gap was documentation without installation, don't repeat that here |
+| 0.10 | Verify end-to-end: let scheduled jobs run unattended for 1 week, confirm via `job_log` | — | — | This is the Phase 0 exit gate, not a build task |
+
+### Track D — Fund data & estimates (FR-005, FR-006, FR-007)
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| 0.11 | `ALTER TABLE securities` — add fund/estimate columns | S | `db/schema.sql` | Per `dev/tech-spec.md` §22.6; hand-edited, no migration framework in this repo |
+| 0.12 | Write `data/etf_info_ingestion.py` | M | `data/etf_info_ingestion.py` | Port of `mjac-yue/investment-tool:ingestion/etf_info.py`; reuse per-ticker fallback pattern (ADR-10) |
+| 0.13 | Write `data/estimates_ingestion.py` | M | `data/estimates_ingestion.py` | Populates existing empty `estimates` table; scope to `sp500` tag first per Open Question #1 |
+| 0.14 | (P2) Write `load_mutual_funds()` + user-maintained fund list support | S | `data/security_master.py`, `config/mutual_funds.txt` | Only if PRD Open Question #2 (real fund list) is resolved first |
+
+### Critical path
+
+`0.1 → 0.2 → 0.3` (universe expansion) unblocks nothing downstream directly, but **`0.6 → 0.7 → 0.9 → 0.10`** (weekly.py → monthly.py → scheduler → 1-week soak) is the true critical path — it's the Phase 0 exit gate, and monthly.py (0.7) depends on the universe loaders from Track A and the fund/estimates modules from Track D existing first. Track B (fundamentals) and Track D (fund data, estimates) can proceed in parallel with Track A/C once 0.1–0.2 land.
+
+### Phase 0 exit criteria
+- `all_us_equity` universe populated and stale-tag-safe (0.1–0.3)
+- `jobs/weekly.py`, `jobs/monthly.py`, `jobs/health_check.py` exist and each pass a manual dry run
+- Scheduler actually installed (`launchctl list | grep investing-tool` shows all 4 jobs loaded — not just documented)
+- `job_log` shows unattended successful runs for a full week with zero manual triggers
+- Fundamentals coverage ratio and fund-enrichment coverage ratio both improve measurably per `pm/prd.md` §2 success metrics (exact targets depend on Open Questions #1/#2 resolution)
 
 ---
 
@@ -104,8 +156,8 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 | 7.2 | Write `reports/snapshot.py` — `build_snapshot_data`, `render` | M | `reports/snapshot.py` | Reads from screener_runs + signal tables; marks alerts delivered; writes YYYY-MM-DD-snapshot.md |
 | 7.3 | Write `reports/digest.py` — `build_digest_data`, `render` | M | `reports/digest.py` | Full MD/HTML/PDF render paths (on-demand); same data as snapshot plus cached theses from `theses` table; reusable from Claude Code skill |
 | 7.4 | Write `reports/templates/digest.md.j2` and `digest.html.j2` | M | templates | Full digest templates including AI thesis column; HTML is self-contained single file |
-| 7.5 | Write `jobs/weekly.py` — full pipeline orchestration | M | `jobs/weekly.py` | Calls all signal, screener, performance, tracking, and snapshot modules in sequence; thesis generation removed from this path |
-| 7.6 | Write `scheduler/crontab.txt` | S | `scheduler/crontab.txt` | Nightly + weekly + monthly cron entries with comments |
+| 7.5 | Write `jobs/weekly.py` — full pipeline orchestration | M | `jobs/weekly.py` | **Brought forward to Phase 0 task 0.6** — will already exist by the time M1 resumes. Calls all signal, screener, performance, tracking, and snapshot modules in sequence; thesis generation removed from this path |
+| 7.6 | ~~Write `scheduler/crontab.txt`~~ | — | — | **Superseded by Phase 0 task 0.9** — decided against cron entirely; using `launchd` `.plist` files instead (ADR-11) |
 | 7.7 | Add `screener_runs` table to `db/schema.sql` + migration | S | `db/schema.sql` | Stores materialized screener output; read by MCP `get_screener_output`; written by `screener.run()` at end of weekly pipeline |
 | 7.8 | End-to-end test — full weekly pipeline on fixture data | M | `tests/integration/test_weekly_e2e.py` | Run `jobs/weekly.py` with fixture DB; assert snapshot file created, screener_runs written, alerts marked delivered |
 | 7.9 | Regression snapshot test | S | `tests/integration/test_snapshot_regression.py` | Run snapshot on fixture date; compare output to committed snapshot file |
@@ -148,7 +200,7 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 11.1 | FMP consensus estimates — `FD-06` | M | update `data/financial_ingestion.py` | `/v3/analyst-estimates/{ticker}`; store in `estimates` table |
+| 11.1 | ~~FMP consensus estimates — `FD-06`~~ | — | — | **Superseded by Phase 0 task 0.13** (`data/estimates_ingestion.py`, yfinance-only per ADR-12) — will already be done before M3 starts |
 | 11.2 | Earnings surprise tracking — `FD-07` | S | update `financial_ingestion.py` | Compare reported EPS to estimate; store beat/miss in `financials` |
 | 11.3 | Watchlist mode — `SC-07` | M | `screener/watchlist.py` | Named watchlist YAML; separate screener pass; watchlist section in digest |
 | 11.4 | Write `ai/earnings.py` — earnings summarization | M | `ai/earnings.py` | Claude call per prompt-spec §2; structured 4-part output |

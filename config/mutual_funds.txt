@@ -1,0 +1,97 @@
+# Vanguard core mutual funds (Admiral shares) — personal research universe
+# US Equity — Broad Market
+VTSAX
+# US Equity — Style & Size
+VIGAX
+VVIAX
+VIMAX
+VMVAX
+VSMAX
+VSIAX
+# US Equity — Sector
+VGSLX
+# International Equity
+VTMGX
+VEMAX
+VEUSX
+VPACX
+# Fixed Income
+VBIRX
+VBILX
+VBLAX
+VAIPX
+VWEAX
+# Balanced
+VBIAX
+VWELX
+VWINX
+# Active — widely held
+VDIGX
+VPMAX
+
+# BNY Mellon Developed Markets Real Estate Securities Fund (Global REIT)
+# Class A (DRLAX): Fidelity, Schwab, E*TRADE
+# Class C (DGBCX): Fidelity only
+# Class I (DRLIX): SEC-registered; not in retail brokerage CSV
+# Class Y (DRLYX): SEC-registered; not in retail brokerage CSV
+DRLAX
+DGBCX
+DRLIX
+DRLYX
+
+# Jean 401k plan (Fidelity)
+FGKFX
+FLCNX
+FXAIX
+BDSKX
+FSMAX
+FSGGX
+VFFVX
+VTTSX
+VLXVX
+VSVNX
+VFIFX
+RIGGX
+FEIKX
+VTIVX
+VFORX
+VTTHX
+VTHRX
+VTTVX
+VTWNX
+VTINX
+BCOIX
+VUSXX
+FXNAX
+
+# Martin 401k plan (Fidelity) — public equivalents for CIT/institutional holdings
+# BNY Mellon Global REIT: see dedicated section above (DRLAX/DGBCX/DRLIX/DRLYX)
+# Fidelity Stable Value: no direct equivalent; FCNVX used as proxy only (see below)
+VFIAX
+VEXAX
+VTIAX
+VBTLX
+LIYKX
+LIWKX
+LIZKX
+LIVKX
+LIPKX
+LIHKX
+LIKKX
+LIJKX
+LINKX
+LIRKX
+NERYX
+EIHIX
+FTIEX
+FDGRX
+FEQIX
+FCPGX
+FCPVX
+# PROXY — Fidelity Stable Value Fund
+# FCNVX (Fidelity Conservative Income Bond - Institutional, ER 0.25%) is used as a
+# performance tracking proxy only. It does not replicate the insurance wrap or
+# book-value accounting of the actual CIT. Returns will diverge in rapid rate-change
+# environments (FCNVX outperforms in rising rates; stable value outperforms in 2022-type
+# drawdowns). Use for directional tracking and 401k allocation analysis, not exact parity.
+FCNVX

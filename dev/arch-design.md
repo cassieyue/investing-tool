@@ -1,6 +1,7 @@
 # Architecture Design — Investment Tool
-> Version: 1.1 | Created: 2026-06-22 | Updated: 2026-06-22 | Status: Active
-> PRD: `pm/prd.md` v1.2 | Roadmap: `pm/roadmap.md`
+> Version: 1.2 | Created: 2026-06-22 | Updated: 2026-08-19 | Status: Active
+> PRD: `pm/prd.md` (Phase 1: Security Master Foundation) | Roadmap: `pm/roadmap.md` v2.0
+> §1–10 cover the original screener pipeline (unchanged). §11 is the 2026-08-19 Phase 1 addendum.
 
 ---
 
@@ -129,9 +130,10 @@ investing-tool/
 
 | Module | Reads from | Writes to | Triggered by |
 |--------|-----------|-----------|-------------|
-| `security_master` | FMP API | `securities`, `security_universe_tags` | monthly.py |
-| `price_ingestion` | yfinance / FMP | `prices` | nightly.py, setup.py |
-| `financial_ingestion` | FMP API | `financials`, `estimates` | nightly.py (weekly cadence) |
+| `security_master` | Wikipedia, iShares CSVs, NASDAQ Trader files (§11.3) | `securities`, `security_universe_tags` | monthly.py |
+| `price_ingestion` | yfinance (FMP fallback code exists but inert — no key held, see ADR-12) | `prices` | nightly.py, setup.py |
+| `financial_ingestion` | yfinance | `financials` | nightly.py (weekly cadence) |
+| `estimates_ingestion` (§22.3) | yfinance | `estimates` | monthly.py |
 | `fred_ingestion` | FRED API | `fred_data` | weekly.py |
 | `macro_regime` | `prices`, `fred_data` | `macro_signals` | weekly.py |
 | `sector_rotation` | `prices` | `sector_ranks` | weekly.py |
@@ -549,3 +551,117 @@ GitHub Actions alternative: `.github/workflows/` with `schedule: cron:` triggers
 | MCP read tools (all) | < 3 sec | Indexed DB reads; no computation in tool handlers |
 | Full weekly pipeline (no AI) | < 5 min | Sequential jobs; screener + snapshot only |
 | Any single DB query | < 1 sec | Covered by (ticker, date DESC) indexes |
+
+---
+
+## 11. Phase 1 Addendum (2026-08-19) — Security Master Foundation
+
+The project's goal expanded from "one screener app" to "a security master foundation that supports multiple future applications" (see `pm/prd.md`, `pm/roadmap.md`). This addendum covers what changes architecturally to support that, without altering anything in §1–10 above — the original screener design remains valid as the first application built on top of this foundation.
+
+### 11.1 Root cause: why automation stopped running
+
+Investigated as part of this addendum. **§6 Scheduling above was always aspirational, never installed.** Concretely:
+- `crontab -l` returns no crontab for the user — the cron entries in §6 were never copied in via `crontab -e`
+- `scheduler/crontab.txt`, referenced in §6 and in `dev/dev-plan.md` task 7.6, does not exist as a file — the `scheduler/` directory is empty
+- `jobs/weekly.py`, specced in `dev/tech-spec.md` §18, was never implemented
+- `jobs/monthly.py`, referenced in §2 and §6 for security master refresh, was never implemented
+- Only `jobs/nightly.py` and `jobs/financial_catchup.py` exist and were run manually; `job_log` shows the last successful `nightly` run was 2026-07-06 (44+ days stale as of this writing), consistent with manual-only invocation that stopped once regular check-ins stopped
+
+**Conclusion:** there is nothing to "fix" in the sense of a regression — Week 7 of the original dev plan (pipeline orchestration + scheduling) was never finished. This addendum treats scheduling as net-new build work, not a bug fix.
+
+### 11.2 Module structure additions
+
+```
+data/
+├── security_master.py         # + load_all_us_equity(), load_all_us_etfs()
+├── etf_info_ingestion.py      # NEW — fund/ETF metadata enrichment (Morningstar-style)
+├── estimates_ingestion.py     # NEW — analyst estimates, populates existing `estimates` table
+jobs/
+├── nightly.py                 # unchanged
+├── weekly.py                  # NEW — implements dev/tech-spec.md §18 (never built)
+├── monthly.py                 # NEW — full-universe security master + fund enrichment + estimates refresh
+├── health_check.py            # NEW — staleness alerting (§11.4 below)
+scheduler/
+├── crontab.txt                 # NEW — actual file; §6's cron block was documented but never written to disk
+```
+
+### 11.3 Data source additions
+
+| Source | Used for | Auth | Notes |
+|--------|----------|------|-------|
+| NASDAQ Trader `nasdaqlisted.txt` / `otherlisted.txt` | Full US equity + ETF universe (FR-001, FR-004) | None | Same pattern as `mjac-yue/investment-tool`'s `fetch_exchange_listed()`; pipe-delimited, footer row must be stripped |
+| yfinance `Ticker(ticker).info` | Fund/ETF metadata enrichment (FR-005) | None (unofficial) | Same reliability caveats as ADR-03 — ticker-level failures expected, must not block the batch (see §11.5 ADR-10) |
+| yfinance `Ticker(ticker).info` | Analyst estimates (FR-006) | None (unofficial) | Decided 2026-08-19: yfinance only, no FMP dependency — see ADR-12. Thinner field coverage than a dedicated estimates API, gated by yfinance's own rate-limit behavior instead of API tier |
+
+### 11.4 Scheduling — corrected plan (launchd, per ADR-11)
+
+Four jobs, four `.plist` files in `~/Library/LaunchAgents/`, each loaded once via `launchctl load <path>`. Naming convention: `com.cassiayue.investing-tool.<job>.plist`.
+
+```xml
+<!-- ~/Library/LaunchAgents/com.cassiayue.investing-tool.nightly.plist -->
+<!-- Nightly: price update + daily signals (6:30 PM local, Mon–Fri) -->
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.cassiayue.investing-tool.nightly</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/path/to/investing-tool/jobs/nightly.py</string>
+  </array>
+  <key>WorkingDirectory</key><string>/path/to/investing-tool</string>
+  <key>StandardOutPath</key><string>/path/to/investing-tool/logs/nightly.log</string>
+  <key>StandardErrorPath</key><string>/path/to/investing-tool/logs/nightly.log</string>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
+  </array>
+</dict>
+</plist>
+```
+
+Same shape for the other three, differing only in `Label`, the script path, and the `StartCalendarInterval` entries:
+- **`weekly`** — Monday, 7:00 AM (full pipeline + digest)
+- **`monthly`** — day 1 of month, 6:00 AM (full security master refresh — all universes + fund enrichment + estimates)
+- **`health_check`** — Mon–Fri, 7:00 PM (30 min after nightly's scheduled time)
+
+**Catch-up behavior (ADR-11):** if the laptop is asleep or off at any of these times, `launchd` runs the missed job once as soon as the machine wakes — no cron-style silent skip. Combined with each job's own incremental/staleness-gated logic (already in place — `incremental_update()`, `financial_ingestion.py`'s `_STALE_DAYS`, `etf_info_ingestion.py`'s `fund_category_date` gate), a laptop that's been off for days will simply catch everything up to current on the next wake, exactly as requested — no special "catch-up mode" needs to be written into the job scripts themselves.
+
+**New: `jobs/health_check.py`** — queries `job_log` for the most recent `run_date` per `job_name`; if `nightly` is >2 days stale or `weekly`/`monthly` are stale relative to their cadence, writes a `pipeline_stale` row to the existing `alerts` table (reusing the schema, no new table needed). This is the piece that was missing entirely before — §6's original design had no way to *notice* a silent outage, which is exactly what let the 44-day gap go undetected until this session's manual check. Note: since `launchd` itself now self-heals missed runs on wake, `health_check.py`'s job shrinks to "alert if something is *actually* broken" (e.g., the laptop was on and jobs still didn't run) rather than "alert because the laptop was asleep" — it should not fire false positives for ordinary overnight sleep.
+
+**macOS note:** since this runs on a single local machine (not a server), consider `launchd` instead of cron for resilience across sleep/wake cycles — cron entries don't fire if the machine is asleep at the scheduled time, which is a real risk for a personal laptop. Captured as ADR-11 below; final choice deferred to implementation.
+
+### 11.5 New Architecture Decision Records
+
+**ADR-09 — NASDAQ Trader files as the full-market source, not FMP or an exchange API**
+**Decision:** Source `all_us_equity` and the broad ETF universe from NASDAQ Trader's `nasdaqlisted.txt`/`otherlisted.txt`, not FMP's stock-list endpoint or a paid exchange data feed.
+**Rationale:** No auth required, matches the pattern already proven to work in `mjac-yue/investment-tool`, and avoids adding FMP-tier dependency risk to a foundation that should work even if `FMP_API_KEY` is never obtained (currently unset per this session's memory notes).
+**Consequences:** NASDAQ Trader's ticker formatting differs from iShares' (this session's dual-class ticker bug came from iShares CSVs specifically) — must independently verify NASDAQ Trader's own dual-class/suffix conventions rather than assuming the existing `_DUAL_CLASS_TICKER_FIX` table covers it.
+
+**ADR-10 — yfinance `.info` per-ticker fallback pattern reused for fund enrichment**
+**Decision:** `etf_info_ingestion.py` reuses the same per-ticker try/except-continue pattern already fixed in `price_ingestion.bulk_load()` this session (batch failure must not silently drop all tickers in the batch), plus mjac's stale-gate (`fund_category_date`) and per-ticker throttle.
+**Rationale:** Same failure class already observed twice this session (yfinance batch/ticker-level unofficial-API instability) — reusing a proven pattern instead of writing new error handling from scratch.
+**Consequences:** Full-universe (~8,000-11,000 ticker) fund enrichment will take proportionally longer than the 23-ticker curated set; needs its own stale-gate cadence (weekly or monthly, not nightly).
+
+**ADR-11 — Scheduler mechanism: `launchd`, not cron (decided 2026-08-19)**
+**Decision:** Use macOS `launchd` with `StartCalendarInterval`, not cron.
+**Rationale:** Cassia's explicit requirement: "no worries when the laptop is off — when it's back on, just update." Cron silently *skips* a run if the machine is asleep/off at the scheduled time — there is no catch-up. `launchd`'s `StartCalendarInterval` has the opposite, documented behavior on macOS: if the machine was asleep/off through a scheduled time, `launchd` fires that job once as soon as the machine wakes, treating it as a missed event to catch up on. This is native OS behavior, not something the job scripts need to implement themselves.
+**Consequences:**
+- Each job (`nightly`, `weekly`, `monthly`, `health_check`) needs its own `.plist` in `~/Library/LaunchAgents/`, not a single `crontab.txt` — see §11.4 for the concrete plist shape
+- The ingestion functions' own incremental/staleness-gated logic (`incremental_update()`'s "from day after last stored date," `financial_ingestion.py`'s `_STALE_DAYS`, `etf_info_ingestion.py`'s `fund_category_date` gate) still does the *data* catch-up once a run fires — `launchd` only solves *triggering* the run; the ingestion code was already written to backfill whatever gap exists once it runs, no changes needed there
+- `launchd` jobs must be loaded once via `launchctl load ~/Library/LaunchAgents/com.cassiayue.investing-tool.<job>.plist` — same one-time "actually install it" step that was skipped for cron in the original design (§11.1)
+
+---
+
+**ADR-12 — Yahoo Finance (yfinance) only; no FMP dependency**
+**Decision (2026-08-19):** Drop FMP as a planned dependency for Phase 1. `estimates_ingestion.py` (§22.3) sources purely from `yfinance.Ticker(ticker).info`, not FMP's analyst-estimates endpoint. `FMP_API_KEY` will not be obtained.
+**Rationale:** Avoids a paid-API dependency for a foundation meant to support multiple future applications — everything should work end-to-end on free, no-auth sources. `financial_ingestion.py` was already yfinance-only in practice (its own docstring says so) despite the original §2 module table listing "FMP API" — this decision makes that the explicit, permanent choice rather than a documentation gap.
+**Consequences:**
+- Estimates data is thinner than a dedicated analyst-estimates API (no per-analyst breakdown, no revision history) — accepted tradeoff
+- The existing FMP fallback code in `price_ingestion.fetch_fmp_prices()` (ADR-03) stays in the codebase but is permanently inert without a key — the ~101 tickers in the `CRDO`→`DGII` batch-failure gap (found this session) will **not** self-heal via that path; recovering them now requires either a yfinance-only retry strategy (e.g., sequential per-ticker `yf.download` instead of a batched call) or accepting the gap
+- `load_sp500()`'s FMP-primary path in `data/security_master.py` also stays permanently on its Wikipedia fallback — no change needed there since it already degrades gracefully

@@ -1,6 +1,7 @@
 # Technical Specification — Investment Tool
-> Version: 1.0 | Created: 2026-06-22 | Status: Active
-> Arch design: `dev/arch-design.md` | PRD: `pm/prd.md` v1.1
+> Version: 1.1 | Created: 2026-06-22 | Updated: 2026-08-19 | Status: Active
+> Arch design: `dev/arch-design.md` v1.2 | PRD: `pm/prd.md` (Phase 1: Security Master Foundation)
+> §1–21 cover the original screener pipeline (unchanged). §22 is the 2026-08-19 Phase 1 addendum.
 
 ---
 
@@ -867,3 +868,112 @@ POLYGON_API_KEY=...    # reserved; not used in v1
 ```
 
 Loaded in `config.py` via `python-dotenv`. All modules read keys from `config.*_API_KEY` — never from `os.getenv` directly.
+
+---
+
+## 22. Phase 1 Addendum — Security Master Foundation
+
+Scoped to `pm/prd.md` FR-001–FR-007. New/modified modules only; §1–21 above are unchanged and remain accurate for the existing screener pipeline.
+
+### 22.1 `data/security_master.py` — additions (FR-001, FR-004)
+
+#### Function: `load_all_us_equity() -> list[dict]`
+Fetches `nasdaqlisted.txt` and `otherlisted.txt` from NASDAQ Trader (pipe-delimited, footer row stripped), filters `Test Issue == 'N'`, excludes tickers matching `.*[WRUZ]$` (warrants/rights/units/test issues — same regex as `mjac-yue/investment-tool`'s `_EXCLUDED_SUFFIX_RE`), and maps the `ETF` column (`Y`/`N`) to `security_type`. Returns the same `{ticker, name, exchange, sector, industry}` shape as the existing loaders so it can be registered in `_UNIVERSE_LOADERS["all_us_equity"]` without touching `refresh()`'s orchestration logic.
+
+**Edge cases:**
+- Ticker normalization: NASDAQ Trader's dual-class/share-class formatting must be independently verified against `_DUAL_CLASS_TICKER_FIX` — do not assume the iShares-sourced mapping built this session covers it (per ADR-09, `dev/arch-design.md` §11.5)
+- Two files must be deduplicated on ticker (`drop_duplicates("ticker", keep="first")`, same as `mjac`'s pattern) since a ticker can theoretically appear in both
+
+#### Function: `load_all_us_etfs() -> list[dict]`
+Same source, filtered to `ETF == 'Y'` rows only. Separate function (not folded into `load_all_us_equity()`) so it can be tagged `"etf"` independently and enriched by `etf_info_ingestion.py` (§22.2) without conflating with the existing 23 curated sector/macro/benchmark ETFs, which keep their existing `"etf"`/`"macro"`/`"index"` tags from `_upsert_instrument()`.
+
+**Interaction with existing deactivation logic:** both new loaders plug into the existing `refresh(universe=...)` function unchanged — the stale-tag-immediate-delete fix from this session (`db/security_universe_tags` row deleted the moment a ticker leaves a universe, before the "other universe" check) already generalizes to a 4th+ universe. No changes needed to `refresh()` itself. Re-run `tests/unit/test_security_master.py` after adding the new loaders to confirm.
+
+### 22.2 `data/etf_info_ingestion.py` — NEW module (FR-005)
+
+#### Purpose
+Enriches active `etf`/`mutual_fund` securities with Morningstar-style metadata. Direct port of `mjac-yue/investment-tool`'s `ingestion/etf_info.py` pattern, adapted to this repo's `db/connection.py` interface.
+
+#### Function: `refresh_etf_info(stale_days: int = 30, throttle_secs: float = 0.5) -> dict`
+```python
+def refresh_etf_info(stale_days=30, throttle_secs=0.5) -> dict:
+    # 1. SELECT ticker FROM securities WHERE active=1 AND security_type IN ('etf','mutual_fund')
+    #    AND (fund_category_date IS NULL OR fund_category_date < date('now', f'-{stale_days} days'))
+    # 2. For each ticker: yf.Ticker(ticker).info, extract category/fund_family/aum/
+    #    ms_rating/expense_ratio/dividend_rate/inception_date/description
+    # 3. UPDATE securities SET ... , fund_category_date=today WHERE ticker=?
+    #    (mark visited even on fetch failure, so it isn't retried every run — same
+    #    stale-gate pattern as financial_ingestion.py's _STALE_DAYS)
+    # 4. time.sleep(throttle_secs) between tickers
+    # Returns {enriched, skipped_fresh, failed}
+```
+**Requires schema migration** — see §22.5.
+
+**Edge case:** a ticker with no `totalAssets`/`netAssets` AND no `morningStarOverallRating` returns nothing meaningful from yfinance; treat as a soft failure (mark `fund_category_date` visited, don't add to `failed`) rather than retry it every run — same distinction `mjac`'s `_fetch_fund_info()` makes.
+
+### 22.3 `data/estimates_ingestion.py` — NEW module (FR-006)
+
+#### Purpose
+Populates the existing, currently-empty `estimates` table (`db/schema.sql:94-101`) — no ingestion code references it today.
+
+#### Function: `refresh(tickers: list[str]) -> dict`
+```python
+def refresh(tickers) -> dict:
+    # Decided 2026-08-19: Yahoo Finance (yfinance) only — no FMP dependency anywhere
+    # in this pipeline. For each ticker, fetch yf.Ticker(ticker).info fields:
+    #   targetMeanPrice, forwardEps, revenueEstimate, numberOfAnalystOpinions,
+    #   recommendationKey (as a proxy for consensus sentiment)
+    # UPSERT into estimates (ticker, period_type, eps_est, revenue_est, updated_date)
+    # Returns {updated, skipped, failed}
+```
+**Resolved (was PRD Open Question #1):** no `FMP_API_KEY` dependency — Yahoo Finance is the sole data source for this module. Tradeoff: yfinance's `.info` estimate fields are thinner than a dedicated analyst-estimates endpoint (no per-analyst breakdown, no estimate-revision history), but this removes the API-tier gating risk entirely. Scope to the `sp500` tag first regardless, matching `financial_ingestion.py`'s existing staleness-gated, budget-capped pattern (`max_tickers` param) — full-universe coverage is now gated by yfinance's own unofficial rate-limit behavior (same risk already seen with the `CRDO`→`DGII` batch failure this session), not by FMP cost.
+
+### 22.4 `jobs/monthly.py` — NEW (referenced in `dev/arch-design.md` §2/§6 but never built)
+
+```python
+def run():
+    log_job_start('monthly', today)
+    for universe in ('sp500', 'russell1000', 'russell3000', 'all_us_equity'):
+        security_master.refresh(universe=universe)
+    etf_info_ingestion.refresh_etf_info()
+    estimates_ingestion.refresh(security_master.get_active_tickers(universe='sp500'))
+    log_job_end('monthly', today, ...)
+```
+Sequential, not parallel — matches the existing `weekly.py`/`nightly.py` execution-sequence style (§17, §18). Each step already has its own internal error handling (`try/except` per ticker); a failure in one universe's refresh should not prevent the others from running — wrap each `refresh()` call individually, log to `job_log` with `status='partial'` if any step fails, matching `jobs/nightly.py`'s existing `job_status` accumulation pattern.
+
+### 22.5 `jobs/health_check.py` — NEW (FR-003 staleness alerting)
+
+```python
+def run():
+    expected = {'nightly': 2, 'weekly': 8, 'monthly': 35}  # max days stale, in days
+    for job_name, max_stale_days in expected.items():
+        last_run = connection.fetchone(
+            "SELECT MAX(run_date) AS d FROM job_log WHERE job_name=? AND status IN ('success','partial')",
+            (job_name,),
+        )
+        if last_run['d'] is None or _days_since(last_run['d']) > max_stale_days:
+            _log_alert('pipeline_stale', None, f"{job_name}: last successful run {last_run['d']}, exceeds {max_stale_days}d threshold")
+```
+Reuses the existing `alerts` table (`db/schema.sql`) — no new table. This is the piece whose absence let the 44-day nightly-job outage go undetected until this session (see `dev/arch-design.md` §11.1).
+
+### 22.6 Schema changes required
+
+```sql
+-- ALTER TABLE, applied directly to db/schema.sql per this project's existing convention
+-- (no db/migrations/ files exist yet — schema.sql is hand-edited and re-run idempotently)
+ALTER TABLE securities ADD COLUMN market_cap REAL;              -- numeric, distinct from existing market_cap_band
+ALTER TABLE securities ADD COLUMN fund_category TEXT;
+ALTER TABLE securities ADD COLUMN fund_family TEXT;
+ALTER TABLE securities ADD COLUMN ms_rating INTEGER;             -- 1-5
+ALTER TABLE securities ADD COLUMN expense_ratio REAL;
+ALTER TABLE securities ADD COLUMN aum REAL;
+ALTER TABLE securities ADD COLUMN dividend_rate REAL;
+ALTER TABLE securities ADD COLUMN inception_date TEXT;
+ALTER TABLE securities ADD COLUMN description TEXT;
+ALTER TABLE securities ADD COLUMN fund_category_date TEXT;       -- stale-gate for etf_info_ingestion.py
+```
+`security_type` already supports `'mutual_fund'` as a free-text value (column has no CHECK constraint) — FR-007's user-maintained fund list needs no schema change, only a new loader function analogous to `mjac`'s `load_mutual_funds()`.
+
+### 22.7 Dependencies (additions to §20)
+
+No new third-party packages required — `requests` and `pandas` (already in §20) cover NASDAQ Trader's pipe-delimited files; `yfinance` (already in §20) covers both fund enrichment and the estimates fallback path.

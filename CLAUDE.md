@@ -23,10 +23,10 @@ All skills save their outputs to these paths. Do not change the paths — skills
 | Questions & Decisions | `questions.md` | Active | 2026-06-20 |
 | `/pm` | *(orchestrator — see below)* | — | — |
 | `/competitive-analysis` | `pm/competitive-analysis.md` | Not started | — |
-| `/prd` | `pm/prd.md` | Not started | — |
+| `/prd` | `pm/prd.md` | Done (Phase 1: security master foundation) | 2026-08-19 |
 | `/user-story` | `pm/user-stories.md` | Done | 2026-06-20 |
 | `/prioritization` | `pm/prioritization.md` | Not started | — |
-| `/roadmap` | `pm/roadmap.md` | Not started | — |
+| `/roadmap` | `pm/roadmap.md` | Done (v2.0: Foundation-first phasing) | 2026-08-19 |
 | `/brief` | `pm/brief.md` | Done | 2026-06-20 |
 | `/release-plan` | `execution/release-plan.md` | Done | 2026-06-20 |
 | `/brainstorm` | `pm/brainstorm.md` | Not started | — |
@@ -39,11 +39,11 @@ All skills save their outputs to these paths. Do not change the paths — skills
 | `/usability-test` | `design/usability-test.md` | Not started | — |
 | `/design-handoff` | `design/design-handoff.md` | Not started | — |
 | `/dev` | *(orchestrator — see below)* | — | — |
-| `/arch-design` | `dev/arch-design.md` | Not started | — |
-| `/tech-spec` | `dev/tech-spec.md` | Not started | — |
+| `/arch-design` | `dev/arch-design.md` | Done (v1.2, incl. Phase 1 addendum) | 2026-08-19 |
+| `/tech-spec` | `dev/tech-spec.md` | Done (v1.1, incl. Phase 1 addendum) | 2026-08-19 |
 | `/api-spec` | `dev/api-spec.md` | Not started | — |
 | `/prompt-spec` | `dev/prompt-spec.md` | Not started | — |
-| `/dev-plan` | `dev/dev-plan.md` | Not started | — |
+| `/dev-plan` | `dev/dev-plan.md` | Done (v1.2, incl. Phase 0 addendum) | 2026-08-19 |
 | `/test-plan` | `dev/test-plan.md` | Not started | — |
 | `/deployment` | `dev/deployment.md` | Not started | — |
 | `/code-review` | `dev/code-review.md` | Not started | — |
@@ -60,17 +60,17 @@ All skills save their outputs to these paths. Do not change the paths — skills
 |-------------|--------|--------------|
 | Project brief | Done | 2026-06-20 |
 | Competitive analysis | Not started | — |
-| PRD | Not started | — |
+| PRD | Done (Phase 1: security master foundation) | 2026-08-19 |
 | User stories | Not started | — |
 | Prioritization | Not started | — |
-| Roadmap | Not started | — |
+| Roadmap | Done (v2.0: Foundation-first phasing) | 2026-08-19 |
 | UX brief | Not started | — |
 | Wireframe spec | Not started | — |
 | HTML mockup | Not started | — |
 | Design review | Not started | — |
 | Design handoff | Not started | — |
-| Tech spec | Not started | — |
-| Dev plan | Not started | — |
+| Tech spec | Done (incl. Phase 1 addendum) | 2026-08-19 |
+| Dev plan | Done (incl. Phase 0 addendum) | 2026-08-19 |
 | QA test plan | Not started | — |
 | Security review | Not started | — |
 | Deployment guide | Not started | — |
