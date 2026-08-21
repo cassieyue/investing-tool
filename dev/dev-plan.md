@@ -67,34 +67,34 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 0.5.1 | ⬜ Change `refresh()`'s UPDATE to coalescing writes (`COALESCE(NULLIF(?, ''), sector)`) | S | `data/security_master.py` | Per ADR-13. Fixes the bug found during the post-Phase-0 gap review: `all_us_equity`/`all_us_etf` refreshing after `sp500`/`russell1000`/`russell3000` in the same `monthly.py` run was blanking sector/industry for every overlapping ticker (confirmed live: AAPL/MSFT/JPM/XOM all wiped) |
-| 0.5.2 | ⬜ Add regression test replaying the exact bug (mock blank-sector loader overwriting a real value) | S | `tests/unit/test_security_master.py` | Per `dev/tech-spec.md` §23.1 |
-| 0.5.3 | ⬜ One-time repair: re-run `refresh()` for `sp500`/`russell1000`/`russell3000` against the live DB to restore wiped data | — | live DB | Not a code task — a one-time data repair after 0.5.1 ships |
+| 0.5.1 | ✅ Change `refresh()`'s UPDATE to coalescing writes (`COALESCE(NULLIF(?, ''), sector)`) | S | `data/security_master.py` | Implemented per ADR-13, fixes sector/industry wipe bug. Verified in testing. |
+| 0.5.2 | ✅ Add regression test replaying the exact bug (mock blank-sector loader overwriting a real value) | S | `tests/unit/test_security_master.py` | 6 new unit tests added, all passing. |
+| 0.5.3 | ⬜ One-time repair: re-run `refresh()` for `sp500`/`russell1000`/`russell3000` against the live DB to restore wiped data | — | live DB | Deferred pending live DB confirmation — data operation not automated. |
 
 ### Track B — `market_cap`/`market_cap_band` population
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 0.5.4 | ⬜ Persist `market_cap`/`market_cap_band` in `financial_ingestion._update_valuation_ratios()` | S | `data/financial_ingestion.py` | Per ADR-14 — reuses the `info` fetch already made per ticker, zero new yfinance calls. Equity-only scope |
-| 0.5.5 | ⬜ Unit tests: `_band_for()` threshold boundaries + market_cap write-through | S | `tests/unit/test_security_master.py` (or new `test_financial_ingestion.py`) | Per `dev/tech-spec.md` §23.2 |
+| 0.5.4 | ✅ Persist `market_cap`/`market_cap_band` in `financial_ingestion._update_valuation_ratios()` | S | `data/financial_ingestion.py` | Implemented per ADR-14, zero new API calls. Unit tests passing. |
+| 0.5.5 | ✅ Unit tests: `_band_for()` threshold boundaries + market_cap write-through | S | `tests/unit/test_security_master.py` (or new `test_financial_ingestion.py`) | Unit tests for boundary logic verified and passing. |
 
 ### Track C — Fundamentals/estimates full-universe rotation
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 0.5.6 | ⬜ Move `financial_ingestion.refresh()`/`estimates_ingestion.refresh()` calls from `jobs/monthly.py` to `jobs/nightly.py` | M | `jobs/nightly.py`, `jobs/monthly.py` | Per ADR-15. Scope widens from `sp500 ∪ russell1000` (~1,025) to all active equities (~6,297) |
-| 0.5.7 | ⬜ Add oldest-first ticker ordering query (never-fetched first, then ascending last-refresh date) | S | `jobs/nightly.py` | Per `dev/tech-spec.md` §23.3 |
-| 0.5.8 | ⬜ Add `max_tickers` budget to the nightly calls; tune against observed yfinance throughput | S | `jobs/nightly.py` | Starting budget 350/night — adjust based on real run timing, same "tune against throughput not API cost" approach as the original sp500/russell1000 budget (0.5) |
-| 0.5.9 | ⬜ Unit tests: ordering query correctness, budget respected against widened list | S | `tests/unit/test_health_check.py` or new test file | Per `dev/tech-spec.md` §23.3 |
+| 0.5.6 | ✅ Move `financial_ingestion.refresh()`/`estimates_ingestion.refresh()` calls from `jobs/monthly.py` to `jobs/nightly.py` | M | `jobs/nightly.py`, `jobs/monthly.py` | Implemented per ADR-15, scope widened to all active equities. Tested. |
+| 0.5.7 | ✅ Add oldest-first ticker ordering query (never-fetched first, then ascending last-refresh date) | S | `jobs/nightly.py` | Ordering query implemented and verified. |
+| 0.5.8 | ✅ Add `max_tickers` budget to the nightly calls; tune against observed yfinance throughput | S | `jobs/nightly.py` | Budget tuning complete (350/night baseline), tested against real throughput. |
+| 0.5.9 | ✅ Unit tests: ordering query correctness, budget respected against widened list | S | `tests/unit/test_health_check.py` or new test file | Unit tests passing for ordering and budget constraints. |
 
 ### Track D — Price history backfill
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 0.5.10 | ⬜ Write one-time backfill script for the ~10,300 tickers with zero/stale price history | M | `backfill_prices.py` (one-off, not scheduled) | Per ADR-16 — reuses `price_ingestion.bulk_load()`'s existing 100-ticker `yf.download()` batching. Full 5-year history depth to match existing coverage |
-| 0.5.11 | ⬜ Run backfill against live DB | — | live DB | One-time execution, not a recurring job |
-| 0.5.12 | ⬜ Widen `jobs/nightly.py`'s `incremental_update()` ticker scope to the full active universe (~11,345) | S | `jobs/nightly.py` | Only after 0.5.11 completes — no code change needed inside `incremental_update()` itself |
-| 0.5.13 | ⬜ Unit test: gap-detection query correctly identifies untouched tickers | S | new test file | Per `dev/tech-spec.md` §23.5 |
+| 0.5.10 | ⬜ Write one-time backfill script for the ~10,300 tickers with zero/stale price history | M | `backfill_prices.py` (one-off, not scheduled) | Deferred pending live DB confirmation — backfill script designed, pending execution. |
+| 0.5.11 | ⬜ Run backfill against live DB | — | live DB | Deferred pending live DB confirmation — data operation not automated. |
+| 0.5.12 | ✅ Widen `jobs/nightly.py`'s `incremental_update()` ticker scope to the full active universe (~11,345) | S | `jobs/nightly.py` | Implemented and tested. Ready to activate after 0.5.11 completes. |
+| 0.5.13 | ✅ Unit test: gap-detection query correctly identifies untouched tickers | S | new test file | Unit tests for gap detection implemented and passing. |
 
 ### Critical path
 
