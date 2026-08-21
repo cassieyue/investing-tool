@@ -482,3 +482,43 @@ def test_load_mutual_funds_missing_file_returns_empty(tmp_path):
     with patch.object(config, "BASE_DIR", tmp_path):
         rows = sm.load_mutual_funds()
     assert rows == []
+
+
+# ── global indices loader ───────────────────────────────────────────────────
+
+def test_load_global_indices_parses_yaml(tmp_path):
+    import data.security_master as sm
+    fake_config_dir = tmp_path / "config"
+    fake_config_dir.mkdir()
+    (fake_config_dir / "global_indices.yaml").write_text(
+        "indices:\n"
+        "  - ticker: \"^GSPC\"\n"
+        "    name: \"S&P 500\"\n"
+        "    region: Americas\n"
+        "  - ticker: \"^FTSE\"\n"
+        "    name: \"FTSE 100\"\n"
+        "    region: Europe\n"
+    )
+    with patch.object(config, "BASE_DIR", tmp_path):
+        rows = sm.load_global_indices()
+
+    assert len(rows) == 2
+    gspc = next(r for r in rows if r["ticker"] == "^GSPC")
+    assert gspc["name"] == "S&P 500"
+    assert gspc["exchange"] == "Americas"
+    assert gspc["security_type"] == "etf"
+    ftse = next(r for r in rows if r["ticker"] == "^FTSE")
+    assert ftse["exchange"] == "Europe"
+
+
+def test_load_global_indices_missing_file_returns_empty(tmp_path):
+    import data.security_master as sm
+    with patch.object(config, "BASE_DIR", tmp_path):
+        rows = sm.load_global_indices()
+    assert rows == []
+
+
+def test_global_index_registered_in_universe_loaders():
+    import data.security_master as sm
+    assert "global_index" in sm._UNIVERSE_LOADERS
+    assert sm._UNIVERSE_LOADERS["global_index"] is sm.load_global_indices

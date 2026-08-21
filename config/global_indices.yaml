@@ -1,0 +1,100 @@
+# Global equity indices tracked for performance comparison.
+# Source: Yahoo Finance /markets/world-indices/
+# Excludes: currency indices, VIX (handled in macro), MOEX (Russian, sanctioned).
+# ticker: yfinance symbol  |  region stored in securities.exchange field.
+
+indices:
+  # Americas
+  - ticker: "^GSPC"
+    name: "S&P 500"
+    region: Americas
+
+  - ticker: "^DJI"
+    name: "Dow Jones Industrial Average"
+    region: Americas
+
+  - ticker: "^IXIC"
+    name: "NASDAQ Composite"
+    region: Americas
+
+  - ticker: "^RUT"
+    name: "Russell 2000"
+    region: Americas
+
+  - ticker: "^GSPTSE"
+    name: "S&P/TSX Composite"
+    region: Americas
+
+  - ticker: "^BVSP"
+    name: "IBOVESPA"
+    region: Americas
+
+  - ticker: "^MXX"
+    name: "IPC Mexico"
+    region: Americas
+
+  # Europe
+  - ticker: "^FTSE"
+    name: "FTSE 100"
+    region: Europe
+
+  - ticker: "^GDAXI"
+    name: "DAX"
+    region: Europe
+
+  - ticker: "^FCHI"
+    name: "CAC 40"
+    region: Europe
+
+  - ticker: "^STOXX50E"
+    name: "EURO STOXX 50"
+    region: Europe
+
+  - ticker: "^N100"
+    name: "Euronext 100"
+    region: Europe
+
+  - ticker: "^BFX"
+    name: "BEL 20"
+    region: Europe
+
+  # Asia-Pacific
+  - ticker: "^N225"
+    name: "Nikkei 225"
+    region: Asia-Pacific
+
+  - ticker: "^HSI"
+    name: "Hang Seng"
+    region: Asia-Pacific
+
+  - ticker: "000001.SS"
+    name: "SSE Composite"
+    region: Asia-Pacific
+
+  - ticker: "^KS11"
+    name: "KOSPI"
+    region: Asia-Pacific
+
+  - ticker: "^TWII"
+    name: "TWSE"
+    region: Asia-Pacific
+
+  - ticker: "^BSESN"
+    name: "BSE SENSEX"
+    region: Asia-Pacific
+
+  - ticker: "^AXJO"
+    name: "S&P/ASX 200"
+    region: Asia-Pacific
+
+  - ticker: "^STI"
+    name: "STI Index"
+    region: Asia-Pacific
+
+  - ticker: "^JKSE"
+    name: "IDX Composite"
+    region: Asia-Pacific
+
+  - ticker: "^NZ50"
+    name: "NZX 50"
+    region: Asia-Pacific

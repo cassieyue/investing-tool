@@ -9,6 +9,7 @@ Supported universes:
   all_us_equity — NASDAQ Trader symbol directory, equities only (free, no API key)
   all_us_etf    — NASDAQ Trader symbol directory, ETFs only (free, no API key)
   mutual_fund   — user-maintained list at config/mutual_funds.txt
+  global_index  — curated list at config/global_indices.yaml
 """
 import io
 import logging
@@ -169,6 +170,37 @@ def load_mutual_funds() -> list[dict]:
     ]
 
 
+def load_global_indices() -> list[dict]:
+    """
+    Load the curated list of global equity indices from config/global_indices.yaml
+    for cross-market performance comparison (S&P 500, FTSE, DAX, Nikkei, etc.).
+    The YAML's `region` field is stored in `exchange` — there's no dedicated
+    region column, and index quotes like `^FTSE` don't have a real exchange.
+    Returns list of {ticker, name, exchange, sector, industry, security_type}.
+    Returns an empty list if the file doesn't exist.
+    """
+    path = config.BASE_DIR / "config" / "global_indices.yaml"
+    if not path.exists():
+        logger.info("Global indices file not found: %s — skipping", path)
+        return []
+
+    import yaml
+    with open(path) as f:
+        data = yaml.safe_load(f) or {}
+
+    indices = data.get("indices", [])
+    logger.info("Loaded %d global indices from %s", len(indices), path)
+    return [
+        {
+            "ticker": idx["ticker"],
+            "name": idx.get("name", idx["ticker"]),
+            "exchange": idx.get("region", ""),
+            "sector": "", "industry": "", "security_type": "etf",
+        }
+        for idx in indices
+    ]
+
+
 # Universe → loader dispatch table
 _UNIVERSE_LOADERS = {
     "sp500":         load_sp500,
@@ -177,6 +209,7 @@ _UNIVERSE_LOADERS = {
     "all_us_equity": load_all_us_equity,
     "all_us_etf":    load_all_us_etfs,
     "mutual_fund":   load_mutual_funds,
+    "global_index":  load_global_indices,
 }
 
 

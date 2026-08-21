@@ -23,7 +23,7 @@ logger = logging.getLogger("monthly")
 from db import connection
 from data import security_master, etf_info_ingestion
 
-_UNIVERSES = ("sp500", "russell1000", "russell3000", "all_us_equity", "all_us_etf", "mutual_fund")
+_UNIVERSES = ("sp500", "russell1000", "russell3000", "all_us_equity", "all_us_etf", "mutual_fund", "global_index")
 
 
 def run(as_of_date: str = None) -> None:
