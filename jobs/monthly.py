@@ -1,13 +1,12 @@
 """
 Monthly job — full security master refresh across every universe, plus
-fund/ETF metadata enrichment and analyst estimates.
+fund/ETF metadata enrichment.
 Scheduled 1st of month, 6:00 AM ET (see scheduler/monthly.plist).
 
-Financial/estimates coverage is scoped to sp500 + russell1000 for now, per
-pm/prd.md's phased-rollout risk mitigation — expand to all_us_equity once
-throughput at this smaller scale is proven (yfinance is the sole data
-source, ADR-12, so there's no paid-tier budget to reason about, only
-unofficial rate-limit risk).
+Fundamentals and estimates refresh moved to jobs/nightly.py as of the
+Phase 0.5 addendum (2026-08-20) — see dev/arch-design.md ADR-15. They now
+rotate through the full equity universe every night instead of running
+here monthly, scoped to sp500 ∪ russell1000.
 """
 import logging
 import sys
@@ -22,7 +21,7 @@ logging.basicConfig(
 logger = logging.getLogger("monthly")
 
 from db import connection
-from data import security_master, etf_info_ingestion, estimates_ingestion, financial_ingestion
+from data import security_master, etf_info_ingestion
 
 _UNIVERSES = ("sp500", "russell1000", "russell3000", "all_us_equity", "all_us_etf", "mutual_fund")
 
@@ -46,11 +45,6 @@ def run(as_of_date: str = None) -> None:
                 job_status = "partial"
                 logger.exception("security_master.refresh(%s) failed: %s", universe, exc)
 
-        equity_tickers = list(set(
-            security_master.get_active_tickers(universe="sp500")
-            + security_master.get_active_tickers(universe="russell1000")
-        ))
-
         # 2. Fund/ETF metadata enrichment (all active etf/mutual_fund securities)
         try:
             fund_result = etf_info_ingestion.refresh_etf_info()
@@ -59,27 +53,6 @@ def run(as_of_date: str = None) -> None:
         except Exception as exc:
             job_status = "partial"
             logger.exception("etf_info_ingestion failed: %s", exc)
-
-        # 3. Fundamentals coverage — FR-002, scoped to sp500 + russell1000 for now
-        # (see module docstring). nightly.py already refreshes sp500 fundamentals
-        # weekly (Mondays); this call additionally covers russell1000, and is a
-        # no-op re-check for sp500 tickers already fresh (90-day staleness gate).
-        try:
-            fin_result = financial_ingestion.refresh(equity_tickers)
-            rows_processed += fin_result["updated"]
-            logger.info("financial_ingestion: %s", fin_result)
-        except Exception as exc:
-            job_status = "partial"
-            logger.exception("financial_ingestion failed: %s", exc)
-
-        # 4. Analyst estimates — scoped to sp500 + russell1000 for now (see module docstring)
-        try:
-            est_result = estimates_ingestion.refresh(equity_tickers)
-            rows_processed += est_result["updated"]
-            logger.info("estimates_ingestion: %s", est_result)
-        except Exception as exc:
-            job_status = "partial"
-            logger.exception("estimates_ingestion failed: %s", exc)
 
     except Exception as exc:
         job_status = "failure"
