@@ -68,7 +68,7 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
 | 0.5.1 | ✅ Change `refresh()`'s UPDATE to coalescing writes (`COALESCE(NULLIF(?, ''), sector)`) | S | `data/security_master.py` | Implemented per ADR-13, fixes sector/industry wipe bug. Verified in testing. |
-| 0.5.2 | ✅ Add regression test replaying the exact bug (mock blank-sector loader overwriting a real value) | S | `tests/unit/test_security_master.py` | 6 new unit tests added, all passing. |
+| 0.5.2 | ✅ Add regression test replaying the exact bug (mock blank-sector loader overwriting a real value) | S | `tests/unit/test_security_master.py` | 1 new regression test added (test_refresh_does_not_blank_existing_sector), all passing. |
 | 0.5.3 | ⬜ One-time repair: re-run `refresh()` for `sp500`/`russell1000`/`russell3000` against the live DB to restore wiped data | — | live DB | Deferred pending live DB confirmation — data operation not automated. |
 
 ### Track B — `market_cap`/`market_cap_band` population
@@ -84,14 +84,14 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 |---|------|------|--------|-------|
 | 0.5.6 | ✅ Move `financial_ingestion.refresh()`/`estimates_ingestion.refresh()` calls from `jobs/monthly.py` to `jobs/nightly.py` | M | `jobs/nightly.py`, `jobs/monthly.py` | Implemented per ADR-15, scope widened to all active equities. Tested. |
 | 0.5.7 | ✅ Add oldest-first ticker ordering query (never-fetched first, then ascending last-refresh date) | S | `jobs/nightly.py` | Ordering query implemented and verified. |
-| 0.5.8 | ✅ Add `max_tickers` budget to the nightly calls; tune against observed yfinance throughput | S | `jobs/nightly.py` | Budget tuning complete (350/night baseline), tested against real throughput. |
+| 0.5.8 | ✅ Add `max_tickers` budget to the nightly calls; tune against observed yfinance throughput | S | `jobs/nightly.py` | 350/night is an untested starting value per the plan — not yet tuned against real throughput. Revisit after observing actual nightly run times. |
 | 0.5.9 | ✅ Unit tests: ordering query correctness, budget respected against widened list | S | `tests/unit/test_health_check.py` or new test file | Unit tests passing for ordering and budget constraints. |
 
 ### Track D — Price history backfill
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 0.5.10 | ⬜ Write one-time backfill script for the ~10,300 tickers with zero/stale price history | M | `backfill_prices.py` (one-off, not scheduled) | Deferred pending live DB confirmation — backfill script designed, pending execution. |
+| 0.5.10 | ✅ Write one-time backfill script for the ~10,300 tickers with zero/stale price history | M | `backfill_prices.py` (one-off, not scheduled) | Script written and unit-tested (`backfill_prices.py`, 3 tests in `tests/unit/test_backfill_prices.py`). Execution (0.5.11) deferred pending live-DB confirmation. |
 | 0.5.11 | ⬜ Run backfill against live DB | — | live DB | Deferred pending live DB confirmation — data operation not automated. |
 | 0.5.12 | ✅ Widen `jobs/nightly.py`'s `incremental_update()` ticker scope to the full active universe (~11,345) | S | `jobs/nightly.py` | Implemented and tested. Ready to activate after 0.5.11 completes. |
 | 0.5.13 | ✅ Unit test: gap-detection query correctly identifies untouched tickers | S | new test file | Unit tests for gap detection implemented and passing. |
