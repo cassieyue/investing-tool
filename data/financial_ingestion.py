@@ -184,6 +184,10 @@ def _update_valuation_ratios(ticker: str, info: dict) -> None:
         return
 
     market_cap = price * shares
+    connection.execute(
+        "UPDATE securities SET market_cap=?, market_cap_band=? WHERE ticker=?",
+        (market_cap, _band_for(market_cap), ticker),
+    )
     total_debt = ttm_row["total_debt"] or 0
     cash = ttm_row["cash"] or 0
     ev = market_cap + total_debt - cash
@@ -204,6 +208,21 @@ def _update_valuation_ratios(ticker: str, info: dict) -> None:
            WHERE ticker=? AND period_type='ttm'""",
         (pe_ttm, ev_ebitda, ev_revenue, p_fcf, ticker),
     )
+
+
+def _band_for(market_cap: float | None) -> str | None:
+    """Bucket a numeric market cap into micro/small/mid/large/mega."""
+    if market_cap is None:
+        return None
+    if market_cap < 300e6:
+        return "micro"
+    if market_cap < 2e9:
+        return "small"
+    if market_cap < 10e9:
+        return "mid"
+    if market_cap < 200e9:
+        return "large"
+    return "mega"
 
 
 def _compute_revenue_growth(ticker: str, revenue_ttm: float | None, report_date: str) -> float | None:
