@@ -24,6 +24,44 @@ from db import connection
 from data import price_ingestion, security_master
 
 
+def _financials_ordered_tickers() -> list[str]:
+    """
+    Active equities, ordered never-fetched-first then oldest-report-first.
+    Feeds financial_ingestion.refresh()'s input list so the nightly budget
+    rotates through the full universe instead of always hitting the same
+    alphabetically-first tickers.
+    """
+    rows = connection.fetchall(
+        """SELECT s.ticker
+           FROM securities s
+           LEFT JOIN (
+               SELECT ticker, MAX(report_date) AS last_report
+               FROM financials
+               WHERE period_type = 'quarterly'
+               GROUP BY ticker
+           ) f ON f.ticker = s.ticker
+           WHERE s.active = 1 AND s.security_type = 'equity'
+           ORDER BY (f.last_report IS NOT NULL), f.last_report ASC, s.ticker ASC"""
+    )
+    return [r["ticker"] for r in rows]
+
+
+def _estimates_ordered_tickers() -> list[str]:
+    """Same ordering as _financials_ordered_tickers(), keyed off estimates.updated_date."""
+    rows = connection.fetchall(
+        """SELECT s.ticker
+           FROM securities s
+           LEFT JOIN (
+               SELECT ticker, MAX(updated_date) AS last_updated
+               FROM estimates
+               GROUP BY ticker
+           ) e ON e.ticker = s.ticker
+           WHERE s.active = 1 AND s.security_type = 'equity'
+           ORDER BY (e.last_updated IS NOT NULL), e.last_updated ASC, s.ticker ASC"""
+    )
+    return [r["ticker"] for r in rows]
+
+
 def run(as_of_date: str = None, force_financials: bool = False) -> None:
     today = as_of_date or date.today().isoformat()
     is_monday = date.fromisoformat(today).weekday() == 0
