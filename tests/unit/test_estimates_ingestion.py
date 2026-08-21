@@ -73,12 +73,12 @@ def test_no_estimate_data_counts_as_failure(tmp_db):
     assert result["updated"] == 0
 
 
-def test_stale_gate_skips_recently_updated_ticker(tmp_db):
+def test_stale_gate_skips_recently_attempted_ticker(tmp_db):
     import data.estimates_ingestion as mod
     _seed_security(tmp_db, "MSFT")
     connection.execute(
-        "INSERT INTO estimates (ticker, period_type, eps_est, revenue_est, updated_date) VALUES (?,?,?,?,?)",
-        ("MSFT", "next_quarter", 3.0, 9.0e10, date.today().isoformat()),
+        "UPDATE securities SET estimates_attempted_at=? WHERE ticker='MSFT'",
+        (date.today().isoformat(),),
         db_path=tmp_db,
     )
 
@@ -87,6 +87,45 @@ def test_stale_gate_skips_recently_updated_ticker(tmp_db):
 
     mock_yf.Ticker.assert_not_called()
     assert result["skipped"] == 1
+
+
+def test_failed_ticker_still_gets_attempt_stamped(tmp_db):
+    """
+    Regression: a ticker that fails every time must still have
+    estimates_attempted_at stamped, otherwise it stays at the front of the
+    never-attempted queue forever and permanently stalls the nightly rotation.
+    """
+    import data.estimates_ingestion as mod
+    _seed_security(tmp_db, "DELISTED")
+    empty = pd.DataFrame()
+
+    with patch.object(mod, "yf") as mock_yf:
+        mock_yf.Ticker.return_value = _fake_ticker(empty, empty)
+        result = mod.refresh(["DELISTED"])
+
+    assert result["failed"] == ["DELISTED"]
+    row = connection.fetchone(
+        "SELECT estimates_attempted_at FROM securities WHERE ticker='DELISTED'",
+        db_path=tmp_db,
+    )
+    assert row["estimates_attempted_at"] == date.today().isoformat()
+
+
+def test_successful_ticker_gets_attempt_stamped(tmp_db):
+    import data.estimates_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    earnings = _fake_estimate_df({"+1q": 2.9, "+1y": 9.5})
+    revenue = _fake_estimate_df({"+1q": 1.5e11, "+1y": 5.2e11})
+
+    with patch.object(mod, "yf") as mock_yf:
+        mock_yf.Ticker.return_value = _fake_ticker(earnings, revenue)
+        mod.refresh(["AAPL"])
+
+    row = connection.fetchone(
+        "SELECT estimates_attempted_at FROM securities WHERE ticker='AAPL'",
+        db_path=tmp_db,
+    )
+    assert row["estimates_attempted_at"] == date.today().isoformat()
 
 
 def test_max_tickers_budget_stops_early(tmp_db):

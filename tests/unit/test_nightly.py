@@ -26,20 +26,21 @@ def _seed_equity(tmp_db, ticker, active=1):
     )
 
 
+def _stamp_attempt(tmp_db, ticker, column, when):
+    connection.execute(
+        f"UPDATE securities SET {column}=? WHERE ticker=?",
+        (when, ticker), db_path=tmp_db,
+    )
+
+
 def test_financials_ordered_tickers_puts_never_fetched_first(tmp_db):
     import jobs.nightly as nightly
 
-    _seed_equity(tmp_db, "OLD")   # has a stale financials row
-    _seed_equity(tmp_db, "NEW")   # never fetched
-    _seed_equity(tmp_db, "RECENT")  # has a recent financials row
-    connection.execute(
-        "INSERT INTO financials (ticker, period, period_type, report_date) VALUES ('OLD', '2025-Q1', 'quarterly', '2025-01-01')",
-        db_path=tmp_db,
-    )
-    connection.execute(
-        "INSERT INTO financials (ticker, period, period_type, report_date) VALUES ('RECENT', '2026-Q2', 'quarterly', '2026-06-01')",
-        db_path=tmp_db,
-    )
+    _seed_equity(tmp_db, "OLD")   # attempted long ago
+    _seed_equity(tmp_db, "NEW")   # never attempted
+    _seed_equity(tmp_db, "RECENT")  # attempted recently
+    _stamp_attempt(tmp_db, "OLD", "fundamentals_attempted_at", "2025-01-01")
+    _stamp_attempt(tmp_db, "RECENT", "fundamentals_attempted_at", "2026-06-01")
 
     result = nightly._financials_ordered_tickers()
 
@@ -67,10 +68,7 @@ def test_estimates_ordered_tickers_puts_never_fetched_first(tmp_db):
 
     _seed_equity(tmp_db, "OLD")
     _seed_equity(tmp_db, "NEW")
-    connection.execute(
-        "INSERT INTO estimates (ticker, period_type, updated_date) VALUES ('OLD', 'next_quarter', '2026-01-01')",
-        db_path=tmp_db,
-    )
+    _stamp_attempt(tmp_db, "OLD", "estimates_attempted_at", "2026-01-01")
 
     result = nightly._estimates_ordered_tickers()
 

@@ -1,7 +1,8 @@
 """
 Financial data ingestion — quarterly fundamentals + TTM figures + valuation ratios.
 Source: yfinance (free, no API key required).
-Staleness gate: skip tickers refreshed within _STALE_DAYS (quarterly cadence).
+Staleness gate: skip tickers *attempted* within _STALE_DAYS (quarterly cadence),
+tracked on securities.fundamentals_attempted_at.
 """
 import logging
 from datetime import date, timedelta
@@ -21,7 +22,10 @@ def refresh(tickers: list[str], max_tickers: int = None) -> dict:
     """
     For each ticker, fetch quarterly financials from yfinance, compute TTM
     figures, and store valuation ratios.
-    Skips tickers whose last report_date is within _STALE_DAYS.
+    Skips tickers attempted within _STALE_DAYS (regardless of whether that
+    attempt succeeded) — fundamentals_attempted_at is stamped on every
+    attempt, so a permanently-failing ticker doesn't stall the rotation by
+    staying at the front of the "never attempted" queue forever.
     max_tickers: stop after processing this many tickers (optional throttle).
     Returns {updated, skipped, failed, budget_hit}.
     """
@@ -29,15 +33,15 @@ def refresh(tickers: list[str], max_tickers: int = None) -> dict:
     failed = []
     budget_hit = False
     stale_cutoff = (date.today() - timedelta(days=_STALE_DAYS)).isoformat()
+    today = date.today().isoformat()
 
     for ticker in tickers:
         row = connection.fetchone(
-            """SELECT MAX(report_date) AS last_report
-               FROM financials WHERE ticker=? AND period_type='quarterly'""",
+            "SELECT fundamentals_attempted_at FROM securities WHERE ticker=?",
             (ticker,),
         )
-        last_report = row["last_report"] if row and row["last_report"] else None
-        if last_report and last_report > stale_cutoff:
+        last_attempt = row["fundamentals_attempted_at"] if row else None
+        if last_attempt and last_attempt > stale_cutoff:
             skipped += 1
             continue
 
@@ -53,6 +57,11 @@ def refresh(tickers: list[str], max_tickers: int = None) -> dict:
             logger.warning("financial_ingestion failed for %s: %s", ticker, exc)
             _log_alert("data_error", ticker, f"Financial refresh failed: {exc}")
             failed.append(ticker)
+        finally:
+            connection.execute(
+                "UPDATE securities SET fundamentals_attempted_at=? WHERE ticker=?",
+                (today, ticker),
+            )
 
     logger.info(
         "financial_ingestion.refresh: updated=%d skipped=%d failed=%d budget_hit=%s",

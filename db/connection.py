@@ -99,6 +99,8 @@ _COLUMN_MIGRATIONS = {
         ("inception_date", "TEXT"),
         ("description", "TEXT"),
         ("fund_category_date", "TEXT"),
+        ("fundamentals_attempted_at", "TEXT"),
+        ("estimates_attempted_at", "TEXT"),
     ],
 }
 

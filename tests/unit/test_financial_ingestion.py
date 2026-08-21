@@ -2,8 +2,10 @@
 Unit tests for data/financial_ingestion.py.
 All yfinance/network calls are mocked — no network access.
 """
-from unittest.mock import patch
+from datetime import date
+from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pytest
 
 import config
@@ -88,3 +90,85 @@ def test_update_valuation_ratios_leaves_market_cap_untouched_when_no_shares(tmp_
     )
     assert row["market_cap"] == pytest.approx(3e12)
     assert row["market_cap_band"] == "mega"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# refresh() staleness gate + attempt stamping
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _seed_security(tmp_db, ticker):
+    connection.execute(
+        """INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at)
+           VALUES (?, ?, 'equity', 1, '2026-01-01', '2026-01-01')""",
+        (ticker, ticker), db_path=tmp_db,
+    )
+
+
+def _empty_income_ticker() -> MagicMock:
+    """A yf.Ticker whose statements are all empty — makes _refresh_one() raise."""
+    mock = MagicMock()
+    mock.quarterly_income_stmt = pd.DataFrame()
+    mock.quarterly_financials = pd.DataFrame()
+    mock.quarterly_balance_sheet = pd.DataFrame()
+    mock.quarterly_cashflow = pd.DataFrame()
+    mock.info = {}
+    return mock
+
+
+def test_failed_ticker_still_gets_attempt_stamped(tmp_db):
+    """
+    Regression: a ticker that fails every time must still have
+    fundamentals_attempted_at stamped, otherwise it stays at the front of the
+    never-attempted queue forever and permanently stalls the nightly rotation.
+    """
+    import data.financial_ingestion as mod
+    _seed_security(tmp_db, "DELISTED")
+
+    with patch.object(mod, "yf") as mock_yf:
+        mock_yf.Ticker.return_value = _empty_income_ticker()
+        result = mod.refresh(["DELISTED"])
+
+    assert result["failed"] == ["DELISTED"]
+    assert result["updated"] == 0
+    row = connection.fetchone(
+        "SELECT fundamentals_attempted_at FROM securities WHERE ticker='DELISTED'",
+        db_path=tmp_db,
+    )
+    assert row["fundamentals_attempted_at"] == date.today().isoformat()
+
+
+def test_stale_gate_skips_recently_attempted_ticker(tmp_db):
+    import data.financial_ingestion as mod
+    _seed_security(tmp_db, "MSFT")
+    connection.execute(
+        "UPDATE securities SET fundamentals_attempted_at=? WHERE ticker='MSFT'",
+        (date.today().isoformat(),), db_path=tmp_db,
+    )
+
+    with patch.object(mod, "yf") as mock_yf:
+        result = mod.refresh(["MSFT"])
+
+    mock_yf.Ticker.assert_not_called()
+    assert result["skipped"] == 1
+
+
+def test_stale_attempt_is_retried(tmp_db):
+    """An attempt older than _STALE_DAYS must not be skipped."""
+    import data.financial_ingestion as mod
+    _seed_security(tmp_db, "OLD")
+    connection.execute(
+        "UPDATE securities SET fundamentals_attempted_at='2020-01-01' WHERE ticker='OLD'",
+        db_path=tmp_db,
+    )
+
+    with patch.object(mod, "yf") as mock_yf:
+        mock_yf.Ticker.return_value = _empty_income_ticker()
+        result = mod.refresh(["OLD"])
+
+    mock_yf.Ticker.assert_called_once_with("OLD")
+    assert result["skipped"] == 0
+    row = connection.fetchone(
+        "SELECT fundamentals_attempted_at FROM securities WHERE ticker='OLD'",
+        db_path=tmp_db,
+    )
+    assert row["fundamentals_attempted_at"] == date.today().isoformat()

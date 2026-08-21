@@ -29,38 +29,29 @@ _FUNDAMENTALS_BUDGET = 350  # starting point — tune against observed yfinance 
 
 def _financials_ordered_tickers() -> list[str]:
     """
-    Active equities, ordered never-fetched-first then oldest-report-first.
-    Feeds financial_ingestion.refresh()'s input list so the nightly budget
-    rotates through the full universe instead of always hitting the same
-    alphabetically-first tickers.
+    Active equities, ordered never-attempted-first then least-recently-
+    attempted-first. Feeds financial_ingestion.refresh()'s input list so the
+    nightly budget rotates through the full universe instead of always
+    hitting the same alphabetically-first tickers. fundamentals_attempted_at
+    is stamped on every attempt (success or failure), so a ticker that fails
+    every time still advances out of the front of the queue.
     """
     rows = connection.fetchall(
-        """SELECT s.ticker
-           FROM securities s
-           LEFT JOIN (
-               SELECT ticker, MAX(report_date) AS last_report
-               FROM financials
-               WHERE period_type = 'quarterly'
-               GROUP BY ticker
-           ) f ON f.ticker = s.ticker
-           WHERE s.active = 1 AND s.security_type = 'equity'
-           ORDER BY (f.last_report IS NOT NULL), f.last_report ASC, s.ticker ASC"""
+        """SELECT ticker
+           FROM securities
+           WHERE active = 1 AND security_type = 'equity'
+           ORDER BY (fundamentals_attempted_at IS NOT NULL), fundamentals_attempted_at ASC, ticker ASC"""
     )
     return [r["ticker"] for r in rows]
 
 
 def _estimates_ordered_tickers() -> list[str]:
-    """Same ordering as _financials_ordered_tickers(), keyed off estimates.updated_date."""
+    """Same ordering as _financials_ordered_tickers(), keyed off estimates_attempted_at."""
     rows = connection.fetchall(
-        """SELECT s.ticker
-           FROM securities s
-           LEFT JOIN (
-               SELECT ticker, MAX(updated_date) AS last_updated
-               FROM estimates
-               GROUP BY ticker
-           ) e ON e.ticker = s.ticker
-           WHERE s.active = 1 AND s.security_type = 'equity'
-           ORDER BY (e.last_updated IS NOT NULL), e.last_updated ASC, s.ticker ASC"""
+        """SELECT ticker
+           FROM securities
+           WHERE active = 1 AND security_type = 'equity'
+           ORDER BY (estimates_attempted_at IS NOT NULL), estimates_attempted_at ASC, ticker ASC"""
     )
     return [r["ticker"] for r in rows]
 
@@ -74,7 +65,7 @@ def run(as_of_date: str = None) -> None:
     error_message = None
 
     try:
-        # 1. Get active tickers (equities + ETFs + macro instruments)
+        # 1. Get active tickers across all universes (curated + full-market long tail)
         equity_tickers = security_master.get_active_tickers(universe="sp500")
         etf_tickers = security_master.get_active_tickers(universe="etf")
         macro_tickers = security_master.get_active_tickers(universe="macro")

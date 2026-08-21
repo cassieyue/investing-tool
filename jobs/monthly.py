@@ -4,9 +4,9 @@ fund/ETF metadata enrichment.
 Scheduled 1st of month, 6:00 AM ET (see scheduler/monthly.plist).
 
 Fundamentals and estimates refresh moved to jobs/nightly.py as of the
-Phase 0.5 addendum (2026-08-20) — see dev/arch-design.md ADR-15. They now
-rotate through the full equity universe every night instead of running
-here monthly, scoped to sp500 ∪ russell1000.
+Phase 0.5 addendum (2026-08-20) — see dev/arch-design.md ADR-15. Previously
+they ran here monthly, scoped to sp500 ∪ russell1000; they now rotate
+through the full equity universe every night.
 """
 import logging
 import sys

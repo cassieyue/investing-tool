@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS securities (
     dividend_rate       REAL,
     inception_date      TEXT,
     description         TEXT,
-    fund_category_date  TEXT            -- stale-gate: last time fund enrichment was attempted for this ticker
+    fund_category_date  TEXT,           -- stale-gate: last time fund enrichment was attempted for this ticker
+    fundamentals_attempted_at TEXT,     -- stale-gate: last time financial_ingestion.refresh() attempted this ticker, success or failure
+    estimates_attempted_at    TEXT      -- stale-gate: last time estimates_ingestion.refresh() attempted this ticker, success or failure
 );
 
 -- Many-to-many: ticker <-> universe membership

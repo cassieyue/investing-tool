@@ -3,7 +3,8 @@ Analyst estimates ingestion — populates the `estimates` table.
 Source: yfinance .info (free, no API key — ADR-12: no FMP dependency in this pipeline).
 Field coverage is thinner than a dedicated analyst-estimates API (no per-analyst
 breakdown, no revision history) — accepted tradeoff for staying key-free.
-Staleness gate: skip tickers refreshed within _STALE_DAYS (matches financial_ingestion.py's cadence).
+Staleness gate: skip tickers *attempted* within _STALE_DAYS (matches
+financial_ingestion.py's cadence), tracked on securities.estimates_attempted_at.
 """
 import logging
 from datetime import date, timedelta
@@ -29,8 +30,11 @@ ON CONFLICT(ticker, period_type) DO UPDATE SET
 def refresh(tickers: list[str], max_tickers: int = None) -> dict:
     """
     For each ticker, fetch next-quarter/next-year EPS and revenue estimates
-    from yfinance and upsert into `estimates`. Skips tickers refreshed within
-    _STALE_DAYS. max_tickers optionally caps how many are processed per run.
+    from yfinance and upsert into `estimates`. Skips tickers attempted within
+    _STALE_DAYS (regardless of outcome) — estimates_attempted_at is stamped
+    on every attempt, so a permanently-failing ticker doesn't stall the
+    rotation by staying at the front of the "never attempted" queue forever.
+    max_tickers optionally caps how many are processed per run.
     Returns {updated, skipped, failed, budget_hit}.
     """
     updated = skipped = 0
@@ -41,11 +45,11 @@ def refresh(tickers: list[str], max_tickers: int = None) -> dict:
 
     for ticker in tickers:
         row = connection.fetchone(
-            "SELECT MAX(updated_date) AS last_updated FROM estimates WHERE ticker=?",
+            "SELECT estimates_attempted_at FROM securities WHERE ticker=?",
             (ticker,),
         )
-        last_updated = row["last_updated"] if row else None
-        if last_updated and last_updated > stale_cutoff:
+        last_attempt = row["estimates_attempted_at"] if row else None
+        if last_attempt and last_attempt > stale_cutoff:
             skipped += 1
             continue
 
@@ -60,6 +64,11 @@ def refresh(tickers: list[str], max_tickers: int = None) -> dict:
         except Exception as exc:
             logger.warning("estimates_ingestion failed for %s: %s", ticker, exc)
             failed.append(ticker)
+        finally:
+            connection.execute(
+                "UPDATE securities SET estimates_attempted_at=? WHERE ticker=?",
+                (today, ticker),
+            )
 
     logger.info(
         "estimates_ingestion.refresh: updated=%d skipped=%d failed=%d budget_hit=%s",
