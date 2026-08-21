@@ -4,6 +4,7 @@ Primary source: yfinance (free, no key).
 Fallback per ticker: FMP /v3/historical-price-full.
 """
 import logging
+import time
 from datetime import date, timedelta
 
 import pandas as pd
@@ -17,6 +18,11 @@ logger = logging.getLogger(__name__)
 
 _FMP_BASE = "https://financialmodelingprep.com/api"
 _BATCH_SIZE = 100  # yfinance multi-ticker download limit per call
+_BATCH_SLEEP_SECS = 1.0        # pause between successful batches
+_BATCH_RETRY_SLEEP_SECS = 5.0  # backoff before retrying a failed batch once
+
+# gap_detection() only alerts on these universes — see gap_detection() docstring
+_GAP_DETECTION_PRIORITY_UNIVERSES = ("sp500", "russell1000", "russell3000", "etf", "macro", "index")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -26,8 +32,8 @@ _BATCH_SIZE = 100  # yfinance multi-ticker download limit per call
 def bulk_load(tickers: list[str], years: int = 5) -> dict:
     """
     Download and store 'years' of daily history for all tickers.
-    yfinance in batches of 100; FMP fallback for any ticker with zero rows.
-    Returns {loaded: int, failed: list[str]}.
+    yfinance in batches of 100 (retried once on failure); FMP fallback for
+    any ticker with zero rows. Returns {loaded: int, failed: list[str]}.
     """
     loaded = 0
     failed = []
@@ -40,24 +46,21 @@ def bulk_load(tickers: list[str], years: int = 5) -> dict:
 
     for batch_idx, batch in enumerate(batches):
         logger.debug("batch %d/%d (%d tickers)", batch_idx + 1, len(batches), len(batch))
-        zero_tickers = batch
-        try:
-            df = yf.download(
-                tickers=" ".join(batch),
-                period=f"{years}y",
-                auto_adjust=False,
-                progress=False,
-                threads=False,
-            )
-            if not df.empty:
-                rows, zero_tickers = _reshape_yfinance(df, batch)
-                if rows:
-                    connection.executemany(_UPSERT_PRICES, rows)
-                    loaded += len(rows)
 
-        except Exception as exc:
-            logger.warning("yfinance batch failed: %s — falling back to FMP per-ticker", exc)
-            zero_tickers = batch
+        df = _download_batch_with_retry(
+            tickers=" ".join(batch),
+            period=f"{years}y",
+            auto_adjust=False,
+            progress=False,
+            threads=False,
+        )
+
+        zero_tickers = batch
+        if df is not None and not df.empty:
+            rows, zero_tickers = _reshape_yfinance(df, batch)
+            if rows:
+                connection.executemany(_UPSERT_PRICES, rows)
+                loaded += len(rows)
 
         # FMP fallback for any ticker yfinance returned nothing for — whether the
         # whole batch call failed/came back empty, or just individual tickers within it
@@ -69,19 +72,27 @@ def bulk_load(tickers: list[str], years: int = 5) -> dict:
             else:
                 failed.append(ticker)
 
+        if batch_idx < len(batches) - 1:
+            time.sleep(_BATCH_SLEEP_SECS)
+
     logger.info("bulk_load done: loaded=%d failed=%d", loaded, len(failed))
     return {"loaded": loaded, "failed": failed}
 
 
 def incremental_update(tickers: list[str], as_of_date: str) -> dict:
     """
-    Update each ticker from the day after its last stored date up to as_of_date.
+    Update tickers from the day after their last stored date up to
+    as_of_date, batched at _BATCH_SIZE per yfinance call (like bulk_load) —
+    critical once this covers the full active-security universe rather than
+    a small curated set: one call per ticker does not scale to ~11,000+
+    tickers/night without a serious yfinance rate-limit risk.
     Runs gap_detection after all updates complete.
     Returns {updated: int, skipped: int, failed: list[str]}.
     """
     updated = skipped = 0
     failed = []
 
+    to_fetch = []  # list of (ticker, start_date)
     for ticker in tickers:
         row = connection.fetchone(
             "SELECT MAX(date) AS last_date FROM prices WHERE ticker=?", (ticker,)
@@ -95,31 +106,40 @@ def incremental_update(tickers: list[str], as_of_date: str) -> dict:
         start = _next_calendar_day(last_date) if last_date else (
             date.today() - timedelta(days=365)
         ).isoformat()
+        to_fetch.append((ticker, start))
 
-        try:
-            df = yf.download(
-                tickers=ticker,
-                start=start,
-                end=_next_calendar_day(as_of_date),
-                auto_adjust=False,
-                progress=False,
-            )
-            if not df.empty:
-                rows, _ = _reshape_yfinance(df, [ticker])
-                if rows:
-                    connection.executemany(_UPSERT_PRICES, rows)
-                    updated += len(rows)
-                    continue
-        except Exception as exc:
-            logger.debug("yfinance incremental failed for %s: %s", ticker, exc)
+    end = _next_calendar_day(as_of_date)
+    batches = [to_fetch[i:i + _BATCH_SIZE] for i in range(0, len(to_fetch), _BATCH_SIZE)]
 
-        # FMP fallback
-        fmp_rows = _load_fmp_fallback(ticker, start, as_of_date)
-        if fmp_rows:
-            connection.executemany(_UPSERT_PRICES, fmp_rows)
-            updated += len(fmp_rows)
-        else:
-            failed.append(ticker)
+    for batch_idx, batch in enumerate(batches):
+        batch_tickers = [t for t, _ in batch]
+        batch_start = min(s for _, s in batch)  # widest lookback needed by any ticker in this batch
+
+        df = _download_batch_with_retry(
+            tickers=" ".join(batch_tickers),
+            start=batch_start,
+            end=end,
+            auto_adjust=False,
+            progress=False,
+        )
+
+        zero_tickers = batch_tickers
+        if df is not None and not df.empty:
+            rows, zero_tickers = _reshape_yfinance(df, batch_tickers)
+            if rows:
+                connection.executemany(_UPSERT_PRICES, rows)
+                updated += len(rows)
+
+        for ticker in zero_tickers:
+            fmp_rows = _load_fmp_fallback(ticker, batch_start, as_of_date)
+            if fmp_rows:
+                connection.executemany(_UPSERT_PRICES, fmp_rows)
+                updated += len(fmp_rows)
+            else:
+                failed.append(ticker)
+
+        if batch_idx < len(batches) - 1:
+            time.sleep(_BATCH_SLEEP_SECS)
 
     gap_detection(as_of_date)
     return {"updated": updated, "skipped": skipped, "failed": failed}
@@ -157,7 +177,12 @@ def fetch_fmp_prices(ticker: str, start: str, end: str) -> pd.DataFrame | None:
 
 def gap_detection(as_of_date: str) -> list[str]:
     """
-    Flag tickers whose last stored price is more than 2 trading days before as_of_date.
+    Flag tickers whose last stored price is more than 2 trading days before
+    as_of_date. Scoped to the priority universes (sp500/russell1000/
+    russell3000/curated etf/macro/index) — the broad all_us_equity/
+    all_us_etf/mutual_fund long tail includes many genuinely stale/
+    delisted/thinly-traded names that would otherwise flood the alerts
+    table every night once the Phase 0.5 full-universe price backfill lands.
     Writes data_gap alerts and returns list of flagged tickers.
     """
     start_window = (
@@ -170,8 +195,14 @@ def gap_detection(as_of_date: str) -> list[str]:
     # The most recent 3 trading days we expect data for
     threshold = trading_days[-3]
 
+    placeholders = ",".join("?" * len(_GAP_DETECTION_PRIORITY_UNIVERSES))
     rows = connection.fetchall(
-        "SELECT ticker, MAX(date) AS last_date FROM prices GROUP BY ticker"
+        f"""SELECT p.ticker, MAX(p.date) AS last_date
+            FROM prices p
+            JOIN security_universe_tags t ON t.ticker = p.ticker
+            WHERE t.tag IN ({placeholders})
+            GROUP BY p.ticker""",
+        _GAP_DETECTION_PRIORITY_UNIVERSES,
     )
     flagged = []
     for row in rows:
@@ -211,6 +242,25 @@ _UPSERT_PRICES = """
 INSERT OR REPLACE INTO prices (ticker, date, open, high, low, close, adj_close, volume)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 """
+
+
+def _download_batch_with_retry(tickers: str, **yf_kwargs) -> pd.DataFrame | None:
+    """
+    Call yf.download once, retrying after a short backoff if it raises.
+    Returns the DataFrame on success (which may itself be empty), or None
+    if both attempts raised — callers treat None the same as "nothing came
+    back" and fall back to the per-ticker FMP path.
+    """
+    for attempt in (1, 2):
+        try:
+            return yf.download(tickers=tickers, **yf_kwargs)
+        except Exception as exc:
+            if attempt == 1:
+                logger.warning("yfinance batch failed (attempt 1/2): %s — retrying after backoff", exc)
+                time.sleep(_BATCH_RETRY_SLEEP_SECS)
+            else:
+                logger.warning("yfinance batch failed (attempt 2/2): %s — falling back to FMP per-ticker", exc)
+    return None
 
 
 def _reshape_yfinance(df: pd.DataFrame, requested_tickers: list[str]) -> tuple[list[tuple], list[str]]:
