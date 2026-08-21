@@ -56,11 +56,19 @@ def bulk_load(tickers: list[str], years: int = 5) -> dict:
         )
 
         zero_tickers = batch
-        if df is not None and not df.empty:
-            rows, zero_tickers = _reshape_yfinance(df, batch)
-            if rows:
-                connection.executemany(_UPSERT_PRICES, rows)
-                loaded += len(rows)
+        try:
+            if df is not None and not df.empty:
+                rows, zero_tickers = _reshape_yfinance(df, batch)
+                if rows:
+                    connection.executemany(_UPSERT_PRICES, rows)
+                    loaded += len(rows)
+        except Exception as exc:
+            # Reshape/write failure must not abort the remaining batches — treat
+            # every ticker in this batch as needing the FMP per-ticker fallback.
+            logger.warning(
+                "yfinance batch reshape/write failed: %s — falling back to FMP per-ticker", exc
+            )
+            zero_tickers = batch
 
         # FMP fallback for any ticker yfinance returned nothing for — whether the
         # whole batch call failed/came back empty, or just individual tickers within it
@@ -114,6 +122,7 @@ def incremental_update(tickers: list[str], as_of_date: str) -> dict:
     for batch_idx, batch in enumerate(batches):
         batch_tickers = [t for t, _ in batch]
         batch_start = min(s for _, s in batch)  # widest lookback needed by any ticker in this batch
+        per_ticker_start = dict(batch)  # each ticker's own (narrower) start, for the FMP fallback
 
         df = _download_batch_with_retry(
             tickers=" ".join(batch_tickers),
@@ -121,17 +130,26 @@ def incremental_update(tickers: list[str], as_of_date: str) -> dict:
             end=end,
             auto_adjust=False,
             progress=False,
+            threads=False,
         )
 
         zero_tickers = batch_tickers
-        if df is not None and not df.empty:
-            rows, zero_tickers = _reshape_yfinance(df, batch_tickers)
-            if rows:
-                connection.executemany(_UPSERT_PRICES, rows)
-                updated += len(rows)
+        try:
+            if df is not None and not df.empty:
+                rows, zero_tickers = _reshape_yfinance(df, batch_tickers)
+                if rows:
+                    connection.executemany(_UPSERT_PRICES, rows)
+                    updated += len(rows)
+        except Exception as exc:
+            # Reshape/write failure must not abort the nightly job — treat every
+            # ticker in this batch as needing the FMP per-ticker fallback.
+            logger.warning(
+                "yfinance batch reshape/write failed: %s — falling back to FMP per-ticker", exc
+            )
+            zero_tickers = batch_tickers
 
         for ticker in zero_tickers:
-            fmp_rows = _load_fmp_fallback(ticker, batch_start, as_of_date)
+            fmp_rows = _load_fmp_fallback(ticker, per_ticker_start[ticker], as_of_date)
             if fmp_rows:
                 connection.executemany(_UPSERT_PRICES, fmp_rows)
                 updated += len(fmp_rows)
@@ -288,7 +306,9 @@ def _reshape_yfinance(df: pd.DataFrame, requested_tickers: list[str]) -> tuple[l
                 zero_tickers.append(ticker)
                 continue
             for idx, r in t_df.iterrows():
-                rows.append(_to_price_tuple(ticker, idx, r))
+                tup = _to_price_tuple(ticker, idx, r)
+                if tup is not None:
+                    rows.append(tup)
     else:
         # Single ticker: flat columns
         ticker = requested_tickers[0]
@@ -297,7 +317,9 @@ def _reshape_yfinance(df: pd.DataFrame, requested_tickers: list[str]) -> tuple[l
             zero_tickers.append(ticker)
         else:
             for idx, r in df.iterrows():
-                rows.append(_to_price_tuple(ticker, idx, r))
+                tup = _to_price_tuple(ticker, idx, r)
+                if tup is not None:
+                    rows.append(tup)
 
     return rows, zero_tickers
 

@@ -156,6 +156,12 @@ class TestGapDetection:
             "VALUES (?,?,?,?,?,?,?,?)",
             ("AAPL", old_date, 170.0, 172.0, 169.0, 171.0, 171.0, 3000000),
         )
+        # gap_detection is scoped to the priority universes — AAPL must be tagged
+        # into one of them to be eligible for a data_gap alert.
+        connection.execute(
+            "INSERT OR REPLACE INTO security_universe_tags (ticker, tag, added_date) VALUES (?,?,?)",
+            ("AAPL", "sp500", "2026-01-01"),
+        )
 
         flagged = price_ingestion.gap_detection(today)
         assert "AAPL" in flagged
@@ -318,7 +324,7 @@ class TestFinancialIngestion:
         assert ttm["revenue"] is not None
 
     def test_refresh_skips_fresh_tickers(self):
-        """Tickers with recent report_date should be skipped."""
+        """Tickers attempted recently should be skipped."""
         from data import financial_ingestion
 
         today = date.today().isoformat()
@@ -326,6 +332,12 @@ class TestFinancialIngestion:
             "INSERT OR REPLACE INTO financials "
             "(ticker, period, period_type, report_date, revenue) VALUES (?,?,?,?,?)",
             ("AAPL", "2026-Q1", "quarterly", today, 95_000_000_000),
+        )
+        # The staleness gate reads securities.fundamentals_attempted_at, not
+        # MAX(financials.report_date) — stamp a recent attempt.
+        connection.execute(
+            "UPDATE securities SET fundamentals_attempted_at=? WHERE ticker=?",
+            (today, "AAPL"),
         )
 
         with patch("data.financial_ingestion.yf.Ticker") as mock_yf:

@@ -39,6 +39,18 @@ def _fake_yf_df(tickers: list[str], dates: list[str]) -> pd.DataFrame:
     return pd.DataFrame(data, index=idx, columns=cols)
 
 
+def _fake_yf_df_with_bad_ticker(good: list[str], bad: str, dates: list[str]) -> pd.DataFrame:
+    """
+    Same shape as _fake_yf_df, but every 'Adj Close' value for `bad` is 0.0 —
+    which _to_price_tuple() rejects (adj_close <= 0). 0.0 is not NaN, so the
+    dropna(subset=['Adj Close']) in _reshape_yfinance does not filter it out.
+    """
+    tickers = good + [bad]
+    df = _fake_yf_df(tickers, dates)
+    df[("Adj Close", bad)] = 0.0
+    return df
+
+
 def _download_side_effect(**kwargs):
     """Return a well-shaped frame covering exactly the tickers that were asked for."""
     tickers = kwargs["tickers"].split()
@@ -189,6 +201,148 @@ def test_incremental_update_skips_up_to_date_ticker_and_omits_it_from_the_batch(
     assert result["skipped"] == 1
     tickers_arg = mock_yf.download.call_args.kwargs["tickers"]
     assert tickers_arg.split() == ["STALE"]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# per-batch error isolation (regression: a bad row must not abort the run)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_bulk_load_survives_a_bad_row_ticker_in_a_batch(tmp_db):
+    """
+    A ticker whose rows are all adj_close <= 0 used to make _reshape_yfinance
+    append None into `rows`, so connection.executemany() raised
+    sqlite3.ProgrammingError and aborted the whole bulk_load call.
+    """
+    import data.price_ingestion as mod
+
+    tickers = ["GOODA", "GOODB", "BADT"]
+    for t in tickers:
+        _seed_security(tmp_db, t)
+
+    dates = ["2026-08-18", "2026-08-19"]
+    df = _fake_yf_df_with_bad_ticker(["GOODA", "GOODB"], "BADT", dates)
+
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"):
+        mock_yf.download.return_value = df
+        result = mod.bulk_load(tickers, years=1)  # must not raise
+
+    # Only the good tickers' rows are written; the bad rows are dropped, not fatal
+    assert result["loaded"] == 4  # 2 good tickers × 2 dates
+    rows = connection.fetchall(
+        "SELECT ticker, COUNT(*) AS n FROM prices GROUP BY ticker ORDER BY ticker",
+        db_path=tmp_db,
+    )
+    counts = {r["ticker"]: r["n"] for r in rows}
+    assert counts == {"GOODA": 2, "GOODB": 2}
+
+
+def test_bulk_load_continues_remaining_batches_after_a_bad_row_batch(tmp_db):
+    """The abort used to lose every batch after the offending one."""
+    import data.price_ingestion as mod
+
+    first_batch = [f"B1_{i:03d}" for i in range(99)] + ["BADT"]
+    second_batch = ["LATER"]
+    for t in first_batch + second_batch:
+        _seed_security(tmp_db, t)
+
+    dates = ["2026-08-18", "2026-08-19"]
+
+    def side_effect(**kwargs):
+        batch = kwargs["tickers"].split()
+        if "BADT" in batch:
+            return _fake_yf_df_with_bad_ticker(
+                [t for t in batch if t != "BADT"], "BADT", dates
+            )
+        return _fake_yf_df(batch, dates)
+
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"):
+        mock_yf.download.side_effect = side_effect
+        result = mod.bulk_load(first_batch + second_batch, years=1)
+
+    assert mock_yf.download.call_count == 2
+    # 99 good in batch 1 + 1 in batch 2, × 2 dates
+    assert result["loaded"] == 200
+    later = connection.fetchall(
+        "SELECT * FROM prices WHERE ticker='LATER'", db_path=tmp_db
+    )
+    assert len(later) == 2  # the batch after the bad one still landed
+
+
+def test_incremental_update_survives_a_bad_row_ticker_in_a_batch(tmp_db):
+    """Same regression via the nightly path — one bad row killed the whole job."""
+    import data.price_ingestion as mod
+
+    tickers = ["GOODA", "GOODB", "BADT"]
+    for t in tickers:
+        _seed_security(tmp_db, t)
+        _seed_price(tmp_db, t, "2026-08-17")
+
+    dates = ["2026-08-18", "2026-08-19"]
+    df = _fake_yf_df_with_bad_ticker(["GOODA", "GOODB"], "BADT", dates)
+
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"):
+        mock_yf.download.return_value = df
+        result = mod.incremental_update(tickers, as_of_date="2026-08-19")  # must not raise
+
+    assert result["updated"] == 4  # 2 good tickers × 2 dates
+    bad_rows = connection.fetchall(
+        "SELECT date FROM prices WHERE ticker='BADT' ORDER BY date", db_path=tmp_db
+    )
+    assert [r["date"] for r in bad_rows] == ["2026-08-17"]  # only the pre-seeded row
+
+
+def test_bulk_load_falls_back_to_fmp_when_reshape_raises(tmp_db):
+    """
+    Defense in depth: any unexpected failure while reshaping/writing a batch
+    must route the batch to the FMP per-ticker path, not propagate.
+    """
+    import data.price_ingestion as mod
+
+    for t in ("AAPL", "MSFT"):
+        _seed_security(tmp_db, t)
+
+    fmp_rows = [("AAPL", "2026-08-19", 1.0, 1.0, 1.0, 1.0, 1.0, 100)]
+
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"), \
+         patch.object(mod, "_reshape_yfinance", side_effect=RuntimeError("boom")), \
+         patch.object(mod, "_load_fmp_fallback", return_value=fmp_rows) as mock_fmp:
+        mock_yf.download.side_effect = _download_side_effect
+        result = mod.bulk_load(["AAPL", "MSFT"], years=1)  # must not raise
+
+    assert [c.args[0] for c in mock_fmp.call_args_list] == ["AAPL", "MSFT"]
+    assert result["failed"] == []
+
+
+def test_incremental_update_fmp_fallback_uses_each_tickers_own_start(tmp_db):
+    """The FMP fallback must not widen every ticker to the batch-wide start."""
+    import data.price_ingestion as mod
+
+    for t in ("RECENT", "OLD"):
+        _seed_security(tmp_db, t)
+    _seed_price(tmp_db, "RECENT", "2026-08-17")  # own start = 2026-08-18
+    _seed_price(tmp_db, "OLD", "2026-01-05")     # own start = 2026-01-06
+
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"), \
+         patch.object(mod, "_load_fmp_fallback", return_value=[]) as mock_fmp:
+        mock_yf.download.return_value = pd.DataFrame()  # empty → whole batch to FMP
+        mod.incremental_update(["RECENT", "OLD"], as_of_date="2026-08-19")
+
+    starts = {c.args[0]: c.args[1] for c in mock_fmp.call_args_list}
+    assert starts == {"RECENT": "2026-08-18", "OLD": "2026-01-06"}
+
+
+def test_incremental_update_passes_threads_false(tmp_db):
+    """Rate-limit conservatism: match bulk_load's threads=False."""
+    import data.price_ingestion as mod
+
+    _seed_security(tmp_db, "AAPL")
+    _seed_price(tmp_db, "AAPL", "2026-08-17")
+
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"):
+        mock_yf.download.side_effect = _download_side_effect
+        mod.incremental_update(["AAPL"], as_of_date="2026-08-19")
+
+    assert mock_yf.download.call_args.kwargs["threads"] is False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
