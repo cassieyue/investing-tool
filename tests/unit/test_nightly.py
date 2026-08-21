@@ -99,3 +99,39 @@ def test_run_calls_fundamentals_and_estimates_every_night_not_just_monday(tmp_db
     mock_est.refresh.assert_called_once()
     fin_call_kwargs = mock_fin.refresh.call_args.kwargs
     assert fin_call_kwargs["max_tickers"] == nightly._FUNDAMENTALS_BUDGET
+
+
+def test_run_widens_price_update_to_full_universe(tmp_db):
+    """
+    incremental_update() must be called with tickers from all_us_equity/
+    all_us_etf/mutual_fund too, not just sp500/etf/macro/index.
+    """
+    import jobs.nightly as nightly
+
+    _seed_equity(tmp_db, "SP500_TICKER")
+    connection.execute(
+        "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('SP500_TICKER', 'sp500', '2026-01-01')",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        """INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at)
+           VALUES ('LONGTAIL', 'Longtail Co', 'equity', 1, '2026-01-01', '2026-01-01')""",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('LONGTAIL', 'all_us_equity', '2026-01-01')",
+        db_path=tmp_db,
+    )
+
+    with patch("jobs.nightly.price_ingestion") as mock_price, \
+         patch("jobs.nightly.financial_ingestion") as mock_fin, \
+         patch("jobs.nightly.estimates_ingestion") as mock_est:
+        mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
+        mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+
+        nightly.run(as_of_date="2026-08-18")
+
+    called_tickers = mock_price.incremental_update.call_args.args[0]
+    assert "SP500_TICKER" in called_tickers
+    assert "LONGTAIL" in called_tickers
