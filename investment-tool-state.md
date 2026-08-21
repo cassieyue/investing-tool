@@ -16,7 +16,7 @@
 | Builder | Solo PM with AI assistance |
 | AI components | Yes — Claude Code + MCP server for on-demand thesis generation, DCF, comparative analysis; no Anthropic API key required |
 | Started | 2026-06-20 |
-| Last updated | 2026-06-22 |
+| Last updated | 2026-06-25 |
 
 ---
 
@@ -25,8 +25,8 @@
 | Field | Value |
 |-------|-------|
 | Phase | B — Development in progress (M1) |
-| Step | Week 2 complete (28/28 tests passing) |
-| Next action | Week 3 — `signals/macro_regime.py` + `signals/sector_rotation.py` |
+| Step | Week 3 complete (55/55 tests passing) |
+| Next action | Week 4 — `signals/security_trend.py` + fixture dataset |
 | Blocked | No |
 
 ---

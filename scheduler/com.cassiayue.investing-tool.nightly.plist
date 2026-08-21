@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Nightly: price update + daily signals. Mon-Fri, 6:30 PM local time.
+  Install:   launchctl load ~/Library/LaunchAgents/com.cassiayue.investing-tool.nightly.plist
+  Uninstall: launchctl unload ~/Library/LaunchAgents/com.cassiayue.investing-tool.nightly.plist
+  See dev/arch-design.md ADR-11 for why launchd (not cron) — catches up a
+  missed run automatically when the machine wakes, instead of skipping it.
+
+  IMPORTANT: invoked as `-m jobs.nightly`, not the script path directly.
+  `python3 jobs/nightly.py` fails with ModuleNotFoundError (config/db/data
+  aren't importable that way — Python only adds the *script's own*
+  directory to sys.path, not the repo root). `-m` + WorkingDirectory fixes
+  this. Found and fixed 2026-08-19 — this bug meant even the original
+  (never-installed) crontab.txt design would have failed on every run.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.cassiayue.investing-tool.nightly</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Library/Frameworks/Python.framework/Versions/3.14/bin/python3</string>
+    <string>-m</string>
+    <string>jobs.nightly</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/cassiayue/Documents/projects/investing-tool</string>
+  <key>StandardOutPath</key><string>/Users/cassiayue/Documents/projects/investing-tool/logs/nightly.log</string>
+  <key>StandardErrorPath</key><string>/Users/cassiayue/Documents/projects/investing-tool/logs/nightly.log</string>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
+  </array>
+</dict>
+</plist>

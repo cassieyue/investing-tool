@@ -435,19 +435,30 @@ def fetch_with_retry(fetch_fn, *args, max_retries=3, backoff_base=2, **kwargs):
 
 ## 6. Scheduling
 
+**Historical / superseded by §11 (launchd, ADR-11) — kept for reference only, never installed.**
+
 ```bash
 # scheduler/crontab.txt
 # Copy entries into: crontab -e
 
 # Nightly: price update + daily signals (6:30 PM ET Mon–Fri)
-30 18 * * 1-5  cd /path/to/investing-tool && python jobs/nightly.py >> logs/nightly.log 2>&1
+30 18 * * 1-5  cd /path/to/investing-tool && python -m jobs.nightly >> logs/nightly.log 2>&1
 
 # Weekly: full Monday pipeline + digest (7:00 AM ET Monday)
-0 7 * * 1      cd /path/to/investing-tool && python jobs/weekly.py >> logs/weekly.log 2>&1
+0 7 * * 1      cd /path/to/investing-tool && python -m jobs.weekly >> logs/weekly.log 2>&1
 
 # Monthly: security master refresh (1st of month, 6:00 AM ET)
-0 6 1 * *      cd /path/to/investing-tool && python jobs/monthly.py >> logs/monthly.log 2>&1
+0 6 1 * *      cd /path/to/investing-tool && python -m jobs.monthly >> logs/monthly.log 2>&1
 ```
+
+**Corrected 2026-08-19:** originally written as `python jobs/nightly.py` — that fails with
+`ModuleNotFoundError` (config/db/data aren't importable that way; Python only adds the
+*script's own* directory to sys.path, not the repo root). Must be `python -m jobs.nightly`
+instead. This means even if this crontab had been installed as originally designed, every
+run would have failed immediately — a second, independent reason nothing was ever running,
+on top of §11.1's finding that it was never installed at all. `setup.py`'s own final log
+message already used the correct `-m jobs.weekly` form, so the right convention existed
+elsewhere in the codebase, just not applied here.
 
 GitHub Actions alternative: `.github/workflows/` with `schedule: cron:` triggers and `secrets` for API keys.
 
@@ -569,6 +580,8 @@ Investigated as part of this addendum. **§6 Scheduling above was always aspirat
 
 **Conclusion:** there is nothing to "fix" in the sense of a regression — Week 7 of the original dev plan (pipeline orchestration + scheduling) was never finished. This addendum treats scheduling as net-new build work, not a bug fix.
 
+**Second, independent finding (2026-08-19, during implementation):** even if §6's crontab had been installed, every run would have failed anyway — `python jobs/nightly.py` raises `ModuleNotFoundError` for `config`/`db`/`data` (confirmed by reproducing it), because Python only adds the *script's own directory* to `sys.path` when run that way, not the repo root. The correct invocation is `python -m jobs.nightly`. All three `launchd` plists in §11.4 and `scheduler/crontab.txt`'s historical reference in §6 use the corrected form.
+
 ### 11.2 Module structure additions
 
 ```
@@ -578,11 +591,12 @@ data/
 ├── estimates_ingestion.py     # NEW — analyst estimates, populates existing `estimates` table
 jobs/
 ├── nightly.py                 # unchanged
-├── weekly.py                  # NEW — implements dev/tech-spec.md §18 (never built)
 ├── monthly.py                 # NEW — full-universe security master + fund enrichment + estimates refresh
 ├── health_check.py            # NEW — staleness alerting (§11.4 below)
+                                # weekly.py (dev/tech-spec.md §18) is OUT of Phase 0 scope — it's the
+                                # Screener & Digest app's orchestrator, built when that app phase starts
 scheduler/
-├── crontab.txt                 # NEW — actual file; §6's cron block was documented but never written to disk
+├── *.plist                     # NEW — nightly/monthly/health_check only; weekly deferred with jobs/weekly.py
 ```
 
 ### 11.3 Data source additions
@@ -625,10 +639,11 @@ Four jobs, four `.plist` files in `~/Library/LaunchAgents/`, each loaded once vi
 </plist>
 ```
 
-Same shape for the other three, differing only in `Label`, the script path, and the `StartCalendarInterval` entries:
-- **`weekly`** — Monday, 7:00 AM (full pipeline + digest)
+Same shape for the other two Phase 0 jobs, differing only in `Label`, the script path, and the `StartCalendarInterval` entries:
 - **`monthly`** — day 1 of month, 6:00 AM (full security master refresh — all universes + fund enrichment + estimates)
 - **`health_check`** — Mon–Fri, 7:00 PM (30 min after nightly's scheduled time)
+
+(A fourth — `weekly`, Monday 7:00 AM, full pipeline + digest — follows the same pattern but is built when the Screener & Digest app phase starts, not here; see §11.2.)
 
 **Catch-up behavior (ADR-11):** if the laptop is asleep or off at any of these times, `launchd` runs the missed job once as soon as the machine wakes — no cron-style silent skip. Combined with each job's own incremental/staleness-gated logic (already in place — `incremental_update()`, `financial_ingestion.py`'s `_STALE_DAYS`, `etf_info_ingestion.py`'s `fund_category_date` gate), a laptop that's been off for days will simply catch everything up to current on the next wake, exactly as requested — no special "catch-up mode" needs to be written into the job scripts themselves.
 
@@ -646,13 +661,15 @@ Same shape for the other three, differing only in `Label`, the script path, and 
 **ADR-10 — yfinance `.info` per-ticker fallback pattern reused for fund enrichment**
 **Decision:** `etf_info_ingestion.py` reuses the same per-ticker try/except-continue pattern already fixed in `price_ingestion.bulk_load()` this session (batch failure must not silently drop all tickers in the batch), plus mjac's stale-gate (`fund_category_date`) and per-ticker throttle.
 **Rationale:** Same failure class already observed twice this session (yfinance batch/ticker-level unofficial-API instability) — reusing a proven pattern instead of writing new error handling from scratch.
-**Consequences:** Full-universe (~8,000-11,000 ticker) fund enrichment will take proportionally longer than the 23-ticker curated set; needs its own stale-gate cadence (weekly or monthly, not nightly).
+**Consequences:** Full-universe fund enrichment (~5,000 tickers — 23 curated + ~4,922 broad `all_us_etf` + ~71 mutual funds, confirmed during the first real monthly run 2026-08-19) takes proportionally longer than the 23-ticker curated set (~75-90 min at ~90-100 tickers/min); needs its own stale-gate cadence (monthly, not nightly) — already how `refresh_etf_info()`'s 30-day gate and `jobs/monthly.py`'s cadence are designed.
+
+**Explicit scope decision (confirmed by Cassia, 2026-08-19):** all ETFs stay in full scope for enrichment — no phased/limited rollout the way estimates and fundamentals are scoped to sp500/russell1000. The *only* intentionally limited universe is `mutual_fund` (the user-maintained `config/mutual_funds.txt` list, by design — there's no "all US mutual funds" loader, nor should there be one; mutual funds aren't exchange-traded/listed the way equities and ETFs are, so a NASDAQ-Trader-style full-market loader doesn't apply to them).
 
 **ADR-11 — Scheduler mechanism: `launchd`, not cron (decided 2026-08-19)**
 **Decision:** Use macOS `launchd` with `StartCalendarInterval`, not cron.
 **Rationale:** Cassia's explicit requirement: "no worries when the laptop is off — when it's back on, just update." Cron silently *skips* a run if the machine is asleep/off at the scheduled time — there is no catch-up. `launchd`'s `StartCalendarInterval` has the opposite, documented behavior on macOS: if the machine was asleep/off through a scheduled time, `launchd` fires that job once as soon as the machine wakes, treating it as a missed event to catch up on. This is native OS behavior, not something the job scripts need to implement themselves.
 **Consequences:**
-- Each job (`nightly`, `weekly`, `monthly`, `health_check`) needs its own `.plist` in `~/Library/LaunchAgents/`, not a single `crontab.txt` — see §11.4 for the concrete plist shape
+- Each job (`nightly`, `monthly`, `health_check` — `weekly` deferred to the Screener & Digest app phase, see §11.2) needs its own `.plist` in `~/Library/LaunchAgents/`, not a single `crontab.txt` — see §11.4 for the concrete plist shape
 - The ingestion functions' own incremental/staleness-gated logic (`incremental_update()`'s "from day after last stored date," `financial_ingestion.py`'s `_STALE_DAYS`, `etf_info_ingestion.py`'s `fund_category_date` gate) still does the *data* catch-up once a run fires — `launchd` only solves *triggering* the run; the ingestion code was already written to backfill whatever gap exists once it runs, no changes needed there
 - `launchd` jobs must be loaded once via `launchctl load ~/Library/LaunchAgents/com.cassiayue.investing-tool.<job>.plist` — same one-time "actually install it" step that was skipped for cron in the original design (§11.1)
 

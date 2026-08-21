@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Monthly: full security master refresh (all universes) + fund enrichment + estimates.
+  Day 1 of month, 6:00 AM local time.
+  Install:   launchctl load ~/Library/LaunchAgents/com.cassiayue.investing-tool.monthly.plist
+  Uninstall: launchctl unload ~/Library/LaunchAgents/com.cassiayue.investing-tool.monthly.plist
+
+  IMPORTANT: invoked as `-m jobs.monthly` — see nightly.plist's comment for why.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.cassiayue.investing-tool.monthly</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Library/Frameworks/Python.framework/Versions/3.14/bin/python3</string>
+    <string>-m</string>
+    <string>jobs.monthly</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/cassiayue/Documents/projects/investing-tool</string>
+  <key>StandardOutPath</key><string>/Users/cassiayue/Documents/projects/investing-tool/logs/monthly.log</string>
+  <key>StandardErrorPath</key><string>/Users/cassiayue/Documents/projects/investing-tool/logs/monthly.log</string>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Day</key><integer>1</integer>
+    <key>Hour</key><integer>6</integer>
+    <key>Minute</key><integer>0</integer>
+  </dict>
+</dict>
+</plist>

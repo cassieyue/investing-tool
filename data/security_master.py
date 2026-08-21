@@ -3,12 +3,16 @@ Security universe management.
 Populates securities + security_universe_tags on first run; refreshes monthly.
 
 Supported universes:
-  sp500       — FMP /v3/sp500_constituent (primary) or Wikipedia fallback
-  russell1000 — iShares IWB ETF holdings CSV (BlackRock, free, no API key)
-  russell3000 — iShares IWV ETF holdings CSV (BlackRock, free, no API key)
+  sp500         — FMP /v3/sp500_constituent (primary) or Wikipedia fallback
+  russell1000   — iShares IWB ETF holdings CSV (BlackRock, free, no API key)
+  russell3000   — iShares IWV ETF holdings CSV (BlackRock, free, no API key)
+  all_us_equity — NASDAQ Trader symbol directory, equities only (free, no API key)
+  all_us_etf    — NASDAQ Trader symbol directory, ETFs only (free, no API key)
+  mutual_fund   — user-maintained list at config/mutual_funds.txt
 """
 import io
 import logging
+import re
 from datetime import date
 
 import pandas as pd
@@ -59,6 +63,17 @@ _NON_TRADABLE_EXCHANGES = {
     "non-nms quotation service (nnqs)",
 }
 
+# NASDAQ Trader symbol directory files — full US-listed universe, no auth required.
+# nasdaqlisted.txt covers NASDAQ; otherlisted.txt covers NYSE/NYSE American/ARCA/BATS/IEX.
+_NASDAQ_TRADER_URLS = {
+    "nasdaqlisted.txt": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
+    "otherlisted.txt":  "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
+}
+
+# Tickers ending in W (warrants), R (rights), U (units), Z (test issues) — not
+# real common-equity/ETF positions worth tracking in the security master.
+_EXCLUDED_SUFFIX_RE = re.compile(r".*[WRUZ]$")
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Public loaders
@@ -104,11 +119,64 @@ def load_russell3000() -> list[dict]:
     return _load_ishares_holdings("IWV")
 
 
+def load_all_us_equity() -> list[dict]:
+    """
+    Fetch every US-listed common equity from NASDAQ Trader's symbol directory
+    (nasdaqlisted.txt + otherlisted.txt) — the full market, not an index subset.
+    Excludes ETFs (see load_all_us_etfs), warrants/rights/units/test issues.
+    Returns list of {ticker, name, exchange, sector, industry, security_type}.
+    """
+    return [r for r in _load_nasdaq_trader_universe() if r["security_type"] == "equity"]
+
+
+def load_all_us_etfs() -> list[dict]:
+    """
+    Fetch every US-listed ETF from NASDAQ Trader's symbol directory.
+    Tagged `all_us_etf` — distinct from the 23 curated sector/macro/benchmark
+    ETFs (tagged `etf`/`macro`/`index`), which remain signal inputs, not a
+    screenable universe.
+    Returns list of {ticker, name, exchange, sector, industry, security_type}.
+    """
+    return [r for r in _load_nasdaq_trader_universe() if r["security_type"] == "etf"]
+
+
+def load_mutual_funds() -> list[dict]:
+    """
+    Load the user-maintained mutual fund ticker list from config/mutual_funds.txt
+    (one ticker per line; lines starting with # are comments/ignored).
+    Returns list of {ticker, name, exchange, sector, industry, security_type}.
+    Name/exchange/sector are placeholders — populated by etf_info_ingestion.py.
+    Returns an empty list if the file doesn't exist.
+    """
+    path = config.BASE_DIR / "config" / "mutual_funds.txt"
+    if not path.exists():
+        logger.info("Mutual funds file not found: %s — skipping", path)
+        return []
+
+    tickers = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            tickers.append(line)
+
+    logger.info("Loaded %d mutual funds from %s", len(tickers), path)
+    return [
+        {
+            "ticker": t, "name": t, "exchange": "MUTUAL",
+            "sector": "", "industry": "", "security_type": "mutual_fund",
+        }
+        for t in tickers
+    ]
+
+
 # Universe → loader dispatch table
 _UNIVERSE_LOADERS = {
-    "sp500":       load_sp500,
-    "russell1000": load_russell1000,
-    "russell3000": load_russell3000,
+    "sp500":         load_sp500,
+    "russell1000":   load_russell1000,
+    "russell3000":   load_russell3000,
+    "all_us_equity": load_all_us_equity,
+    "all_us_etf":    load_all_us_etfs,
+    "mutual_fund":   load_mutual_funds,
 }
 
 
@@ -138,6 +206,7 @@ def refresh(universe: str = "sp500") -> dict:
     try:
         for row in constituents:
             ticker = row["ticker"]
+            security_type = row.get("security_type", "equity")
             existing = conn.execute(
                 "SELECT ticker, active FROM securities WHERE ticker = ?", (ticker,)
             ).fetchone()
@@ -146,10 +215,10 @@ def refresh(universe: str = "sp500") -> dict:
                 conn.execute(
                     """UPDATE securities
                        SET name=?, exchange=?, sector=?, industry=?,
-                           security_type='equity', active=1, updated_at=?
+                           security_type=?, active=1, updated_at=?
                        WHERE ticker=?""",
                     (row["name"], row["exchange"], row["sector"],
-                     row["industry"], today, ticker),
+                     row["industry"], security_type, today, ticker),
                 )
                 if existing["active"] == 0:
                     added += 1
@@ -160,9 +229,9 @@ def refresh(universe: str = "sp500") -> dict:
                     """INSERT INTO securities
                        (ticker, name, exchange, sector, industry,
                         security_type, active, created_at, updated_at)
-                       VALUES (?,?,?,?,?,'equity',1,?,?)""",
+                       VALUES (?,?,?,?,?,?,1,?,?)""",
                     (ticker, row["name"], row["exchange"], row["sector"],
-                     row["industry"], today, today),
+                     row["industry"], security_type, today, today),
                 )
                 added += 1
 
@@ -324,6 +393,63 @@ def _load_ishares_holdings(etf_ticker: str) -> list[dict]:
         })
 
     logger.info("iShares %s: parsed %d equity rows", etf_ticker, len(rows))
+    return rows
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NASDAQ Trader symbol directory loader (full US market — ADR-09)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _load_nasdaq_trader_universe() -> list[dict]:
+    """
+    Download and parse nasdaqlisted.txt + otherlisted.txt from NASDAQ Trader.
+    Excludes test issues and warrant/rights/units/test-issue ticker suffixes.
+    Returns list of {ticker, name, exchange, sector, industry, security_type}
+    for every US-listed equity and ETF — sector/industry are always "" since
+    NASDAQ Trader's symbol directory doesn't publish GICS classification.
+    """
+    frames = []
+    for filename, url in _NASDAQ_TRADER_URLS.items():
+        resp = requests.get(url, timeout=30)
+        resp.raise_for_status()
+        # Footer row (record count) has fewer fields than the header — drop it.
+        lines = resp.text.splitlines()
+        df = pd.read_csv(io.StringIO("\n".join(lines[:-1])), sep="|")
+
+        if "Test Issue" in df.columns:
+            df = df[df["Test Issue"] == "N"]
+
+        symbol_col = "Symbol" if "Symbol" in df.columns else "ACT Symbol"
+        etf_col = df["ETF"] if "ETF" in df.columns else pd.Series("N", index=df.index)
+        exchange_col = df["Exchange"] if "Exchange" in df.columns else pd.Series("NASDAQ", index=df.index)
+
+        frames.append(pd.DataFrame({
+            "ticker":        df[symbol_col].astype(str).str.strip(),
+            "name":          df["Security Name"].astype(str).str.strip(),
+            "exchange":      exchange_col.astype(str).str.strip(),
+            "security_type": etf_col.astype(str).str.strip().map({"Y": "etf"}).fillna("equity"),
+        }))
+
+    universe = pd.concat(frames, ignore_index=True)
+    universe = universe[~universe["ticker"].str.match(_EXCLUDED_SUFFIX_RE)]
+    universe = universe.drop_duplicates("ticker", keep="first")
+
+    rows = []
+    for _, row in universe.iterrows():
+        ticker = _norm_ticker(row["ticker"])
+        if not ticker:
+            continue
+        rows.append({
+            "ticker":        ticker,
+            "name":          row["name"],
+            "exchange":      row["exchange"],
+            "sector":        "",
+            "industry":      "",
+            "security_type": row["security_type"],
+        })
+
+    n_etf = sum(1 for r in rows if r["security_type"] == "etf")
+    logger.info("NASDAQ Trader universe: %d tickers (%d ETFs, %d equities)", len(rows), n_etf, len(rows) - n_etf)
     return rows
 
 

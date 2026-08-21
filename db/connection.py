@@ -68,12 +68,44 @@ def executemany(sql: str, rows: list, db_path: str = None) -> int:
 
 
 def init_schema(db_path: str = None) -> None:
-    """Run schema.sql against a fresh (or existing) database."""
+    """Run schema.sql against a fresh (or existing) database, then apply
+    any column migrations schema.sql's CREATE TABLE IF NOT EXISTS can't
+    retroactively add to an already-existing table."""
     schema_path = Path(__file__).parent / "schema.sql"
     sql = schema_path.read_text()
     conn = get_connection(db_path)
     try:
         conn.executescript(sql)
         conn.commit()
+        _migrate_columns(conn)
+        conn.commit()
     finally:
         conn.close()
+
+
+# table -> [(column, DDL type), ...] columns that may be missing on a database
+# created before that column was added to schema.sql. SQLite has no
+# `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, so existing columns must be
+# checked via PRAGMA table_info before adding — safe to re-run indefinitely.
+_COLUMN_MIGRATIONS = {
+    "securities": [
+        ("market_cap", "REAL"),
+        ("fund_category", "TEXT"),
+        ("fund_family", "TEXT"),
+        ("ms_rating", "INTEGER"),
+        ("expense_ratio", "REAL"),
+        ("aum", "REAL"),
+        ("dividend_rate", "REAL"),
+        ("inception_date", "TEXT"),
+        ("description", "TEXT"),
+        ("fund_category_date", "TEXT"),
+    ],
+}
+
+
+def _migrate_columns(conn: sqlite3.Connection) -> None:
+    for table, columns in _COLUMN_MIGRATIONS.items():
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for column, ddl_type in columns:
+            if column not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl_type}")

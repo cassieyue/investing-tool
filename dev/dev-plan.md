@@ -12,43 +12,43 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 > Precedes M1 per `pm/roadmap.md`'s "Now" phase. Scoped to `pm/prd.md` FR-001–FR-007 / `dev/tech-spec.md` §22 / `dev/arch-design.md` §11.
 > Gate before resuming M1–M3: all P0 tasks below pass acceptance criteria, and automation runs unattended for 1 full week (verified via `job_log`).
 
-### Track A — Universe expansion (FR-001, FR-004)
+### Track A — Universe expansion (FR-001, FR-004) — ✅ Done 2026-08-19
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 0.1 | Write `load_all_us_equity()` + `load_all_us_etfs()` in `data/security_master.py` | M | `data/security_master.py` | NASDAQ Trader files; `[WRUZ]$` suffix filter; verify dual-class ticker formatting independently (ADR-09) |
-| 0.2 | Register `all_us_equity` in `_UNIVERSE_LOADERS`; run `refresh(universe="all_us_equity")` once manually | S | — | Confirms stale-tag deactivation logic (fixed this session) generalizes to a 4th universe |
-| 0.3 | Extend `tests/unit/test_security_master.py` for the two new loaders | S | `tests/unit/test_security_master.py` | Mock NASDAQ Trader HTTP responses; assert suffix filter + ETF flag mapping |
+| 0.1 | ✅ Write `load_all_us_equity()` + `load_all_us_etfs()` in `data/security_master.py` | M | `data/security_master.py` | NASDAQ Trader files; `[WRUZ]$` suffix filter. ADR-09 verified: NASDAQ Trader already formats dual-class tickers with a dash (`BRK-B`), unlike iShares' `BRKB` — no collision with `_DUAL_CLASS_TICKER_FIX` |
+| 0.2 | ✅ Registered `all_us_equity`, `all_us_etf`, `mutual_fund` in `_UNIVERSE_LOADERS`; `refresh()` fixed to honor per-row `security_type` instead of hardcoding `'equity'` | S | `data/security_master.py` | Real run: 10,945 NASDAQ Trader tickers (6,023 equity + 4,922 ETF) + 71 mutual funds loaded correctly |
+| 0.3 | ✅ Extended `tests/unit/test_security_master.py` for the new loaders | S | `tests/unit/test_security_master.py` | 6 new tests (suffix filter, ETF flag mapping, dedup, security_type honored, mutual fund file parsing) — 19/19 passing |
 
-### Track B — Fundamentals coverage (FR-002)
-
-| # | Task | Size | Output | Notes |
-|---|------|------|--------|-------|
-| 0.4 | Update `jobs/monthly.py` (Track C) to call `financial_ingestion.refresh()` against the full active equity list, not just `sp500` | S | `jobs/monthly.py` | No code change needed inside `financial_ingestion.py` itself — `max_tickers` budget param already exists |
-| 0.5 | Decide + document per-run `max_tickers` budget for full-universe fundamentals given yfinance rate-limit risk (no FMP — ADR-12) | S | `pm/prd.md` Open Question #1 resolution | Resolved: no FMP key needed; budget now tuned against yfinance throughput, not API tier cost — phase rollout `sp500`/`russell1000` → `all_us_equity` |
-
-### Track C — Automation & scheduling (FR-003)
+### Track B — Fundamentals coverage (FR-002) — ✅ Done 2026-08-19
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 0.6 | Write `jobs/weekly.py` (specced in `dev/tech-spec.md` §18, never built) | M | `jobs/weekly.py` | Was already fully designed — implementation only, no new design work |
-| 0.7 | Write `jobs/monthly.py` (security master + fund enrichment + estimates) | M | `jobs/monthly.py` | Per `dev/tech-spec.md` §22.4 |
-| 0.8 | Write `jobs/health_check.py` — staleness alerting against `job_log` | S | `jobs/health_check.py` | Per `dev/tech-spec.md` §22.5; this is the piece that was missing entirely and let the 44-day outage go unnoticed |
-| 0.9 | Write 4 `launchd` `.plist` files (decided over cron per ADR-11 — catches up missed runs on wake) and install with `launchctl load` | S | `~/Library/LaunchAgents/com.cassiayue.investing-tool.*.plist` | Per `dev/arch-design.md` §11.4; actually run `launchctl load` for each — the v1 gap was documentation without installation, don't repeat that here |
-| 0.10 | Verify end-to-end: let scheduled jobs run unattended for 1 week, confirm via `job_log` | — | — | This is the Phase 0 exit gate, not a build task |
+| 0.4 | ✅ Wired `financial_ingestion.refresh()` into `jobs/monthly.py`, scoped to sp500 ∪ russell1000 | S | `jobs/monthly.py` | No code change needed inside `financial_ingestion.py` — `max_tickers` budget param already existed. Doesn't conflict with `nightly.py`'s existing Monday sp500 call — 90-day staleness gate makes re-checking already-fresh tickers a no-op |
+| 0.5 | ✅ Resolved: no FMP key needed; budget tuned against yfinance throughput, not API tier cost — phased rollout sp500/russell1000 → all_us_equity | S | `pm/prd.md` Open Question #1 resolution | Confirmed by user: "current default is fine for price refresh" |
 
-### Track D — Fund data & estimates (FR-005, FR-006, FR-007)
+### Track C — Automation & scheduling (FR-003) — code done, install pending
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 0.11 | `ALTER TABLE securities` — add fund/estimate columns | S | `db/schema.sql` | Per `dev/tech-spec.md` §22.6; hand-edited, no migration framework in this repo |
-| 0.12 | Write `data/etf_info_ingestion.py` | M | `data/etf_info_ingestion.py` | Port of `mjac-yue/investment-tool:ingestion/etf_info.py`; reuse per-ticker fallback pattern (ADR-10) |
-| 0.13 | Write `data/estimates_ingestion.py` | M | `data/estimates_ingestion.py` | Populates existing empty `estimates` table; scope to `sp500` tag first per Open Question #1 |
-| 0.14 | (P2) Write `load_mutual_funds()` + user-maintained fund list support | S | `data/security_master.py`, `config/mutual_funds.txt` | Only if PRD Open Question #2 (real fund list) is resolved first |
+| 0.6 | ~~Write `jobs/weekly.py`~~ | — | — | **Rescoped out of Phase 0** (2026-08-19) — this orchestrates the screener/digest pipeline (macro regime, sector rotation, screener, digest), which is application-layer work for the "Screener & Digest" app phase in `pm/roadmap.md`, not foundation. Builds when that phase starts, not here. |
+| 0.7 | ✅ Write `jobs/monthly.py` (security master + fund enrichment + fundamentals + estimates) | M | `jobs/monthly.py` | Per `dev/tech-spec.md` §22.4. Ran end-to-end against the live DB (background, ~11 min) |
+| 0.8 | ✅ Write `jobs/health_check.py` — staleness alerting against `job_log` | S | `jobs/health_check.py` | Ran against live DB — correctly flagged the real 44-day `nightly` gap and that `weekly`/`monthly` had never run; 4 unit tests passing |
+| 0.9 | ✅ Plists written. ⬜ **Not yet installed** — `launchctl load` needs explicit go-ahead since it's a persistent change to the user's actual machine, not just a repo change | S | `scheduler/*.plist` | Per `dev/arch-design.md` §11.4. **Bug found + fixed during this task**: `python jobs/nightly.py` raises `ModuleNotFoundError` — must be `python -m jobs.nightly` (see arch-design.md §11.1 "second finding"). All 3 plists use the corrected form and pass `plutil -lint` |
+| 0.10 | ⬜ Verify end-to-end: let scheduled jobs run unattended for 1 week, confirm via `job_log` | — | — | Can't start until 0.9's `launchctl load` is actually run — this is the Phase 0 exit gate, not a build task |
+
+### Track D — Fund data & estimates (FR-005, FR-006, FR-007) — ✅ Done 2026-08-19
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| 0.11 | ✅ `ALTER TABLE securities` — add fund/estimate columns | S | `db/schema.sql`, `db/connection.py` | Since SQLite has no idempotent `ADD COLUMN IF NOT EXISTS`, added a `_migrate_columns()` helper (checks `PRAGMA table_info` first) — applied to the live DB and confirmed idempotent on re-run |
+| 0.12 | ✅ Write `data/etf_info_ingestion.py` | M | `data/etf_info_ingestion.py` | Adapted from `mjac-yue/investment-tool:ingestion/etf_info.py`; verified live against XLK/SPY/QQQ (real category/AUM/expense-ratio data returned); 4 unit tests passing |
+| 0.13 | ✅ Write `data/estimates_ingestion.py` | M | `data/estimates_ingestion.py` | **Deviated from the tech-spec's `.info`-field guess** — verified live that yfinance's dedicated `Ticker.earnings_estimate`/`.revenue_estimate` DataFrame properties (period-indexed, `avg` column) are far more reliable; used those instead. Verified live against AAPL/MSFT — real data now in the previously-empty `estimates` table. 4 unit tests passing |
+| 0.14 | ✅ (P2) Write `load_mutual_funds()` + user-maintained fund list support | S | `data/security_master.py`, `config/mutual_funds.txt` | PRD Open Question #2 resolved earlier (list imported from `mjac-yue/investment-tool`) — loader reads it correctly, 71 tickers |
 
 ### Critical path
 
-`0.1 → 0.2 → 0.3` (universe expansion) unblocks nothing downstream directly, but **`0.6 → 0.7 → 0.9 → 0.10`** (weekly.py → monthly.py → scheduler → 1-week soak) is the true critical path — it's the Phase 0 exit gate, and monthly.py (0.7) depends on the universe loaders from Track A and the fund/estimates modules from Track D existing first. Track B (fundamentals) and Track D (fund data, estimates) can proceed in parallel with Track A/C once 0.1–0.2 land.
+`0.1 → 0.2 → 0.3` (universe expansion) unblocks nothing downstream directly, but **`0.7 → 0.9 → 0.10`** (monthly.py → scheduler → 1-week soak) is the true critical path — it's the Phase 0 exit gate, and `monthly.py` (0.7) depends on the universe loaders from Track A and the fund/estimates modules from Track D existing first. Track B (fundamentals) and Track D (fund data, estimates) can proceed in parallel with Track A once 0.1–0.2 land.
 
 ### Phase 0 exit criteria
 - `all_us_equity` universe populated and stale-tag-safe (0.1–0.3)

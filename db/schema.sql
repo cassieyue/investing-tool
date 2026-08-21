@@ -12,16 +12,27 @@ PRAGMA foreign_keys = ON;
 -- ─────────────────────────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS securities (
-    ticker          TEXT PRIMARY KEY,
-    name            TEXT NOT NULL,
-    exchange        TEXT,
-    sector          TEXT,
-    industry        TEXT,
-    market_cap_band TEXT,           -- micro / small / mid / large / mega
-    security_type   TEXT NOT NULL,  -- equity / etf / adr / reit
-    active          INTEGER NOT NULL DEFAULT 1,
-    created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
+    ticker              TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    exchange            TEXT,
+    sector              TEXT,
+    industry            TEXT,
+    market_cap_band     TEXT,           -- micro / small / mid / large / mega
+    market_cap          REAL,           -- numeric market cap, distinct from the band above
+    security_type       TEXT NOT NULL,  -- equity / etf / adr / reit / mutual_fund
+    active              INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    -- Fund/ETF enrichment (Phase 1 addendum — data/etf_info_ingestion.py, yfinance-sourced per ADR-12)
+    fund_category       TEXT,           -- Morningstar-style category, e.g. "Large Blend"
+    fund_family         TEXT,           -- fund family / issuer, e.g. "Vanguard"
+    ms_rating           INTEGER,        -- Morningstar overall rating, 1-5
+    expense_ratio       REAL,
+    aum                 REAL,           -- assets under management (USD)
+    dividend_rate       REAL,
+    inception_date      TEXT,
+    description         TEXT,
+    fund_category_date  TEXT            -- stale-gate: last time fund enrichment was attempted for this ticker
 );
 
 -- Many-to-many: ticker <-> universe membership
@@ -198,6 +209,24 @@ CREATE TABLE IF NOT EXISTS earnings_calendar (
     updated_date        TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS portfolio_positions (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    allocation_name     TEXT NOT NULL,      -- groups positions into a named basket, e.g. 'ai_infra_2026_07'
+    ticker              TEXT NOT NULL REFERENCES securities(ticker),
+    target_weight       REAL NOT NULL,      -- e.g. 0.25 = 25% of allocation_name's capital
+    entry_date          TEXT NOT NULL,
+    entry_price         REAL NOT NULL,
+    shares              REAL NOT NULL,
+    dollar_amount       REAL NOT NULL,      -- shares * entry_price at entry
+    stop_loss_pct       REAL NOT NULL,      -- e.g. 0.25 = stop at 25% below entry
+    stop_loss_price     REAL NOT NULL,
+    rebalance_band_pct  REAL NOT NULL,      -- flag when current weight drifts this far (relative) from target
+    status              TEXT NOT NULL DEFAULT 'open',  -- open / stopped_out / closed
+    closed_date         TEXT,
+    closed_price        REAL,
+    UNIQUE (allocation_name, ticker)
+);
+
 CREATE TABLE IF NOT EXISTS alerts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     date        TEXT NOT NULL,
@@ -241,6 +270,9 @@ CREATE INDEX IF NOT EXISTS idx_recommendations_open
 
 CREATE INDEX IF NOT EXISTS idx_alerts_undelivered
     ON alerts(delivered) WHERE delivered = 0;
+
+CREATE INDEX IF NOT EXISTS idx_portfolio_positions_open
+    ON portfolio_positions(allocation_name) WHERE status = 'open';
 
 CREATE INDEX IF NOT EXISTS idx_fred_series
     ON fred_data(series_id, date DESC);

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Health check: staleness alerting against job_log. Mon-Fri, 7:00 PM local
+  time (30 min after nightly's scheduled time). Writes to the `alerts` table.
+  Install:   launchctl load ~/Library/LaunchAgents/com.cassiayue.investing-tool.health-check.plist
+  Uninstall: launchctl unload ~/Library/LaunchAgents/com.cassiayue.investing-tool.health-check.plist
+
+  IMPORTANT: invoked as `-m jobs.health_check` — see nightly.plist's comment for why.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.cassiayue.investing-tool.health-check</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Library/Frameworks/Python.framework/Versions/3.14/bin/python3</string>
+    <string>-m</string>
+    <string>jobs.health_check</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/cassiayue/Documents/projects/investing-tool</string>
+  <key>StandardOutPath</key><string>/Users/cassiayue/Documents/projects/investing-tool/logs/health_check.log</string>
+  <key>StandardErrorPath</key><string>/Users/cassiayue/Documents/projects/investing-tool/logs/health_check.log</string>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+  </array>
+</dict>
+</plist>

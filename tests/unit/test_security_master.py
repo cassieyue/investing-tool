@@ -335,3 +335,102 @@ def test_refresh_raises_on_unknown_universe(tmp_db):
     import data.security_master as sm
     with pytest.raises(ValueError, match="Unknown universe"):
         sm.refresh("nasdaq100")
+
+
+# ── NASDAQ Trader full-market loader ───────────────────────────────────────────
+
+# Pipe-delimited, matches real nasdaqlisted.txt/otherlisted.txt shape (footer row stripped by caller).
+_FAKE_NASDAQ_LISTED = (
+    "Symbol|Security Name|Market Category|Test Issue|Financial Status|ETF|Round Lot Size\n"
+    "AAPL|Apple Inc. - Common Stock|Q|N|N|N|100\n"
+    "QQQ|Invesco QQQ Trust|Q|N|N|Y|100\n"
+    "AAPLW|Apple Inc. - Warrant|Q|N|N|N|100\n"
+    "TESTZ|Test Issue Co|Q|Y|N|N|100\n"
+    "0000001|Record Count\n"
+)
+_FAKE_OTHER_LISTED = (
+    "ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol\n"
+    "BRK-B|Berkshire Hathaway Inc.|N|BRK-B|N|100|N|BRK-B\n"
+    "SPY|SPDR S&P 500 ETF Trust|P|SPY|Y|100|N|SPY\n"
+    "0000001|Record Count\n"
+)
+
+
+def _mock_nasdaq_trader_responses():
+    def _get(url, **kwargs):
+        mock = MagicMock()
+        mock.raise_for_status = MagicMock()
+        mock.text = _FAKE_NASDAQ_LISTED if "nasdaqlisted" in url else _FAKE_OTHER_LISTED
+        return mock
+    return _get
+
+
+def test_load_all_us_equity_excludes_warrants_and_test_issues():
+    import data.security_master as sm
+    with patch.object(sm, "requests") as mock_req:
+        mock_req.get.side_effect = _mock_nasdaq_trader_responses()
+        rows = sm.load_all_us_equity()
+
+    tickers = {r["ticker"] for r in rows}
+    assert "AAPL" in tickers
+    assert "BRK-B" in tickers
+    assert "AAPLW" not in tickers   # warrant suffix
+    assert "TESTZ" not in tickers   # Test Issue == Y
+    assert all(r["security_type"] == "equity" for r in rows)
+
+
+def test_load_all_us_etfs_returns_only_etf_flagged_rows():
+    import data.security_master as sm
+    with patch.object(sm, "requests") as mock_req:
+        mock_req.get.side_effect = _mock_nasdaq_trader_responses()
+        rows = sm.load_all_us_etfs()
+
+    tickers = {r["ticker"] for r in rows}
+    assert tickers == {"QQQ", "SPY"}
+    assert all(r["security_type"] == "etf" for r in rows)
+
+
+def test_nasdaq_trader_dedupes_ticker_across_both_files():
+    """A ticker present in both files (shouldn't normally happen) keeps one row."""
+    import data.security_master as sm
+    with patch.object(sm, "requests") as mock_req:
+        mock_req.get.side_effect = _mock_nasdaq_trader_responses()
+        rows = sm._load_nasdaq_trader_universe()
+
+    tickers = [r["ticker"] for r in rows]
+    assert len(tickers) == len(set(tickers))
+
+
+def test_refresh_all_us_etf_sets_etf_security_type(tmp_db):
+    """refresh() must honor each loader's security_type, not hardcode 'equity'."""
+    import data.security_master as sm
+    with patch.object(sm, "requests") as mock_req:
+        mock_req.get.side_effect = _mock_nasdaq_trader_responses()
+        sm.refresh("all_us_etf")
+
+    row = connection.fetchone("SELECT security_type FROM securities WHERE ticker='QQQ'", db_path=tmp_db)
+    assert row["security_type"] == "etf"
+
+
+# ── mutual fund list loader ─────────────────────────────────────────────────────
+
+def test_load_mutual_funds_skips_comments_and_blanks(tmp_path):
+    import data.security_master as sm
+    fake_config_dir = tmp_path / "config"
+    fake_config_dir.mkdir()
+    (fake_config_dir / "mutual_funds.txt").write_text(
+        "# comment\nVTSAX\n\nVIGAX\n# another comment\nVEMAX\n"
+    )
+    with patch.object(config, "BASE_DIR", tmp_path):
+        rows = sm.load_mutual_funds()
+
+    tickers = [r["ticker"] for r in rows]
+    assert tickers == ["VTSAX", "VIGAX", "VEMAX"]
+    assert all(r["security_type"] == "mutual_fund" for r in rows)
+
+
+def test_load_mutual_funds_missing_file_returns_empty(tmp_path):
+    import data.security_master as sm
+    with patch.object(config, "BASE_DIR", tmp_path):
+        rows = sm.load_mutual_funds()
+    assert rows == []
