@@ -75,3 +75,27 @@ def test_estimates_ordered_tickers_puts_never_fetched_first(tmp_db):
     result = nightly._estimates_ordered_tickers()
 
     assert result == ["NEW", "OLD"]
+
+
+def test_run_calls_fundamentals_and_estimates_every_night_not_just_monday(tmp_db):
+    """
+    A Tuesday (2026-08-18 is a Tuesday) must still trigger the fundamentals/
+    estimates rotation — this replaces the old is_monday-gated behavior.
+    """
+    import jobs.nightly as nightly
+
+    _seed_equity(tmp_db, "AAPL")
+
+    with patch("jobs.nightly.price_ingestion") as mock_price, \
+         patch("jobs.nightly.financial_ingestion") as mock_fin, \
+         patch("jobs.nightly.estimates_ingestion") as mock_est:
+        mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
+        mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+
+        nightly.run(as_of_date="2026-08-18")
+
+    mock_fin.refresh.assert_called_once()
+    mock_est.refresh.assert_called_once()
+    fin_call_kwargs = mock_fin.refresh.call_args.kwargs
+    assert fin_call_kwargs["max_tickers"] == nightly._FUNDAMENTALS_BUDGET
