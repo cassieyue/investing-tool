@@ -214,7 +214,9 @@ def refresh(universe: str = "sp500") -> dict:
             if existing:
                 conn.execute(
                     """UPDATE securities
-                       SET name=?, exchange=?, sector=?, industry=?,
+                       SET name=?, exchange=?,
+                           sector=COALESCE(NULLIF(?, ''), sector),
+                           industry=COALESCE(NULLIF(?, ''), industry),
                            security_type=?, active=1, updated_at=?
                        WHERE ticker=?""",
                     (row["name"], row["exchange"], row["sector"],

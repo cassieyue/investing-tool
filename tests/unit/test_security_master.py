@@ -412,6 +412,54 @@ def test_refresh_all_us_etf_sets_etf_security_type(tmp_db):
     assert row["security_type"] == "etf"
 
 
+def test_refresh_does_not_blank_existing_sector(tmp_db):
+    """
+    A universe whose loader returns sector="" (e.g. all_us_equity, sourced from
+    NASDAQ Trader) must NOT overwrite a real sector value already written by a
+    richer source (e.g. sp500, sourced from Wikipedia's GICS table).
+    Replays the bug found 2026-08-20: AAPL/MSFT/JPM/XOM had sector/industry
+    wiped because all_us_equity's refresh ran after sp500's in the same
+    monthly.py loop.
+    """
+    import data.security_master as sm
+
+    # Seed AAPL with a real sector/industry, as if sp500's refresh already ran.
+    connection.execute(
+        """INSERT INTO securities
+           (ticker, name, exchange, sector, industry, security_type, active, created_at, updated_at)
+           VALUES ('AAPL', 'Apple Inc.', 'NASDAQ', 'Technology', 'Technology Hardware', 'equity', 1, '2026-01-01', '2026-01-01')""",
+        db_path=tmp_db,
+    )
+
+    # all_us_equity's loader always returns sector="", industry="" (NASDAQ Trader
+    # has no GICS data) — mock requests so refresh("all_us_equity") sees AAPL.
+    fake_listed = (
+        "Symbol|Security Name|Market Category|Test Issue|Financial Status|ETF|Round Lot Size\n"
+        "AAPL|Apple Inc. - Common Stock|Q|N|N|N|100\n"
+        "0000001|Record Count\n"
+    )
+    fake_other = (
+        "ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol\n"
+        "0000001|Record Count\n"
+    )
+
+    def _get(url, **kwargs):
+        mock = MagicMock()
+        mock.raise_for_status = MagicMock()
+        mock.text = fake_listed if "nasdaqlisted" in url else fake_other
+        return mock
+
+    with patch.object(sm, "requests") as mock_req:
+        mock_req.get.side_effect = _get
+        sm.refresh("all_us_equity")
+
+    row = connection.fetchone(
+        "SELECT sector, industry FROM securities WHERE ticker='AAPL'", db_path=tmp_db
+    )
+    assert row["sector"] == "Technology"
+    assert row["industry"] == "Technology Hardware"
+
+
 # ── mutual fund list loader ─────────────────────────────────────────────────────
 
 def test_load_mutual_funds_skips_comments_and_blanks(tmp_path):
