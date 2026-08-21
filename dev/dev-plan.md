@@ -1,7 +1,7 @@
 # Development Plan — Investment Tool
-> Version: 1.2 | Created: 2026-06-22 | Updated: 2026-08-19 | Status: Active
-> Tech spec: `dev/tech-spec.md` v1.1 | Arch: `dev/arch-design.md` v1.2
-> Roadmap milestone: Phase 0 (Security Master Foundation) → M1 (Wks 1–7) → M2 (Wks 8–10) → M3 (Wks 11–13)
+> Version: 1.3 | Created: 2026-06-22 | Updated: 2026-08-20 | Status: Active
+> Tech spec: `dev/tech-spec.md` v1.2 | Arch: `dev/arch-design.md` v1.3
+> Roadmap milestone: Phase 0 (Security Master Foundation) → Phase 0.5 (Full-Universe Coverage) → M1 (Wks 1–7) → M2 (Wks 8–10) → M3 (Wks 11–13)
 
 Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 
@@ -56,6 +56,55 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 - Scheduler actually installed (`launchctl list | grep investing-tool` shows all 4 jobs loaded — not just documented)
 - `job_log` shows unattended successful runs for a full week with zero manual triggers
 - Fundamentals coverage ratio and fund-enrichment coverage ratio both improve measurably per `pm/prd.md` §2 success metrics (exact targets depend on Open Questions #1/#2 resolution)
+
+---
+
+## Phase 0.5 — Full-Universe Coverage Expansion (2026-08-20 addendum)
+
+> Follows Phase 0. Confirmed by Cassia: the security master should hold identity data, fundamentals/estimates, and price history for **all** ~11,345 securities, not just the `sp500 ∪ russell1000` subset (~1,025) Phase 0 delivered. Scoped to `dev/arch-design.md` §12 / `dev/tech-spec.md` §23. Does not block Phase 0's own exit gate (0.10, the 1-week soak test) — runs in parallel.
+
+### Track A — Sector/industry wipe bug fix
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| 0.5.1 | ⬜ Change `refresh()`'s UPDATE to coalescing writes (`COALESCE(NULLIF(?, ''), sector)`) | S | `data/security_master.py` | Per ADR-13. Fixes the bug found during the post-Phase-0 gap review: `all_us_equity`/`all_us_etf` refreshing after `sp500`/`russell1000`/`russell3000` in the same `monthly.py` run was blanking sector/industry for every overlapping ticker (confirmed live: AAPL/MSFT/JPM/XOM all wiped) |
+| 0.5.2 | ⬜ Add regression test replaying the exact bug (mock blank-sector loader overwriting a real value) | S | `tests/unit/test_security_master.py` | Per `dev/tech-spec.md` §23.1 |
+| 0.5.3 | ⬜ One-time repair: re-run `refresh()` for `sp500`/`russell1000`/`russell3000` against the live DB to restore wiped data | — | live DB | Not a code task — a one-time data repair after 0.5.1 ships |
+
+### Track B — `market_cap`/`market_cap_band` population
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| 0.5.4 | ⬜ Persist `market_cap`/`market_cap_band` in `financial_ingestion._update_valuation_ratios()` | S | `data/financial_ingestion.py` | Per ADR-14 — reuses the `info` fetch already made per ticker, zero new yfinance calls. Equity-only scope |
+| 0.5.5 | ⬜ Unit tests: `_band_for()` threshold boundaries + market_cap write-through | S | `tests/unit/test_security_master.py` (or new `test_financial_ingestion.py`) | Per `dev/tech-spec.md` §23.2 |
+
+### Track C — Fundamentals/estimates full-universe rotation
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| 0.5.6 | ⬜ Move `financial_ingestion.refresh()`/`estimates_ingestion.refresh()` calls from `jobs/monthly.py` to `jobs/nightly.py` | M | `jobs/nightly.py`, `jobs/monthly.py` | Per ADR-15. Scope widens from `sp500 ∪ russell1000` (~1,025) to all active equities (~6,297) |
+| 0.5.7 | ⬜ Add oldest-first ticker ordering query (never-fetched first, then ascending last-refresh date) | S | `jobs/nightly.py` | Per `dev/tech-spec.md` §23.3 |
+| 0.5.8 | ⬜ Add `max_tickers` budget to the nightly calls; tune against observed yfinance throughput | S | `jobs/nightly.py` | Starting budget 350/night — adjust based on real run timing, same "tune against throughput not API cost" approach as the original sp500/russell1000 budget (0.5) |
+| 0.5.9 | ⬜ Unit tests: ordering query correctness, budget respected against widened list | S | `tests/unit/test_health_check.py` or new test file | Per `dev/tech-spec.md` §23.3 |
+
+### Track D — Price history backfill
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| 0.5.10 | ⬜ Write one-time backfill script for the ~10,300 tickers with zero/stale price history | M | `backfill_prices.py` (one-off, not scheduled) | Per ADR-16 — reuses `price_ingestion.bulk_load()`'s existing 100-ticker `yf.download()` batching. Full 5-year history depth to match existing coverage |
+| 0.5.11 | ⬜ Run backfill against live DB | — | live DB | One-time execution, not a recurring job |
+| 0.5.12 | ⬜ Widen `jobs/nightly.py`'s `incremental_update()` ticker scope to the full active universe (~11,345) | S | `jobs/nightly.py` | Only after 0.5.11 completes — no code change needed inside `incremental_update()` itself |
+| 0.5.13 | ⬜ Unit test: gap-detection query correctly identifies untouched tickers | S | new test file | Per `dev/tech-spec.md` §23.5 |
+
+### Critical path
+
+`0.5.1 → 0.5.3` must land before Track C/D matter much — otherwise the fundamentals/price rotation is building coverage for a universe whose sector/industry keeps getting wiped monthly. Tracks B, C, D are independent of each other and of Track A's repair step (0.5.3), so they can proceed in parallel once 0.5.1 lands. 0.5.10 → 0.5.11 → 0.5.12 is Track D's own internal sequence (backfill before widening incremental scope).
+
+### Phase 0.5 exit criteria
+- Sector/industry no longer wiped on any universe refresh order (0.5.1–0.5.2 pass, verified by the regression test)
+- `market_cap`/`market_cap_band` populated for active equities after one nightly cycle (0.5.4)
+- Fundamentals/estimates coverage ratio for all active equities trending upward week-over-week via `job_log` (0.5.6–0.5.9)
+- Price history backfill complete for the ~10,300-ticker gap; `incremental_update()` covers the full active universe going forward (0.5.10–0.5.13)
 
 ---
 

@@ -1,7 +1,7 @@
 # Architecture Design — Investment Tool
-> Version: 1.2 | Created: 2026-06-22 | Updated: 2026-08-19 | Status: Active
+> Version: 1.3 | Created: 2026-06-22 | Updated: 2026-08-20 | Status: Active
 > PRD: `pm/prd.md` (Phase 1: Security Master Foundation) | Roadmap: `pm/roadmap.md` v2.0
-> §1–10 cover the original screener pipeline (unchanged). §11 is the 2026-08-19 Phase 1 addendum.
+> §1–10 cover the original screener pipeline (unchanged). §11 is the 2026-08-19 Phase 1 addendum. §12 is the 2026-08-20 full-universe coverage addendum.
 
 ---
 
@@ -682,3 +682,53 @@ Same shape for the other two Phase 0 jobs, differing only in `Label`, the script
 - Estimates data is thinner than a dedicated analyst-estimates API (no per-analyst breakdown, no revision history) — accepted tradeoff
 - The existing FMP fallback code in `price_ingestion.fetch_fmp_prices()` (ADR-03) stays in the codebase but is permanently inert without a key — the ~101 tickers in the `CRDO`→`DGII` batch-failure gap (found this session) will **not** self-heal via that path; recovering them now requires either a yfinance-only retry strategy (e.g., sequential per-ticker `yf.download` instead of a batched call) or accepting the gap
 - `load_sp500()`'s FMP-primary path in `data/security_master.py` also stays permanently on its Wikipedia fallback — no change needed there since it already degrades gracefully
+
+---
+
+## 12. Phase 0.5 Addendum (2026-08-20) — Full-Universe Coverage Expansion
+
+Confirmed by Cassia during a post-Phase-0 data-gap review: the security master should contain identity data, fundamentals/estimates, and price history for **all** securities in `securities` (~11,345 tickers), not just the `sp500 ∪ russell1000` subset (~1,025 tickers) Phase 0 delivered. This addendum covers the bug found during that review and the design for closing the coverage gap without tripping yfinance's unofficial rate limits. §1–11 above are unchanged.
+
+### 12.1 Bug found: sector/industry silently wiped on every `monthly.py` run
+
+Discovered during a live-DB gap review, not a regression report: `AAPL`, `MSFT`, `JPM`, `XOM` — core S&P 500 names — had **blank `sector`/`industry`**, `updated_at` = the same day as the most recent `monthly` run. Only 60/504 `sp500` and 118/1019 `russell1000` tickers retained any sector value at all.
+
+**Root cause:** `refresh()` (`data/security_master.py:214-222`) does an unconditional `UPDATE ... SET sector=?, industry=?` from whatever the calling universe's loader returns. `jobs/monthly.py`'s `_UNIVERSES` loop runs `("sp500", "russell1000", "russell3000", "all_us_equity", "all_us_etf", "mutual_fund")` in that order. `all_us_equity`/`all_us_etf` are sourced from NASDAQ Trader files, which carry no sector/industry data at all — the loader explicitly returns `"sector": ""`. Because most `sp500`/Russell tickers are *also* members of `all_us_equity`, every monthly run writes good sector data early in the loop, then blanks it a few steps later in the same run. This has been happening since `all_us_equity` was added in Phase 0 — not "never populated," but "populated and erased monthly."
+
+### 12.2 ADR-13 — Coalescing UPDATE instead of loader reordering
+
+**Decision:** Change `refresh()`'s UPDATE to `sector = COALESCE(NULLIF(?, ''), sector)` (and same for `industry`), rather than fixing this by reordering `_UNIVERSES` so richer sources run last.
+**Rationale:** Reordering only works as long as no future universe loader is added between the richer and poorer sources — it's a run-order contract with no enforcement. A coalescing write makes a blank value structurally unable to overwrite a real one, independent of call order, and generalizes to any future loader added to `_UNIVERSE_LOADERS`.
+**Consequences:** One-time repair needed after deploy — re-run `refresh()` for `sp500`/`russell1000`/`russell3000` to restore the ~440 tickers wiped by the bug before the fix landed. No schema change.
+
+### 12.3 ADR-14 — `market_cap`/`market_cap_band` sourced from data already fetched, zero new API calls
+
+**Decision:** Populate `securities.market_cap` from the `market_cap` value `financial_ingestion.py:182-186` already computes locally (`price × sharesOutstanding` from the `t.info` call it already makes per ticker) and derive `market_cap_band` (micro/small/mid/large/mega) from standard thresholds in the same write, instead of adding a separate yfinance call.
+**Rationale:** `financial_ingestion.py` already fetches `.info` per equity ticker for fundamentals; the market-cap figure is computed and then discarded (`db/schema.sql`'s `market_cap`/`market_cap_band` columns have been dead since the Phase 0 addendum added them in §22.6 of `dev/tech-spec.md` — nothing has ever written to them). Reusing an existing fetch avoids adding load to an already rate-limit-sensitive pipeline.
+**Consequences:** Scoped to `security_type='equity'` only — ETFs/mutual funds have `aum` (already populated by `etf_info_ingestion.py`), not `market_cap`, so no change needed there.
+
+### 12.4 ADR-15 — Fundamentals/estimates rotation moves from `monthly.py` to `nightly.py`, full equity universe, oldest-first
+
+**Decision:** Expand `financial_ingestion.refresh()`/`estimates_ingestion.refresh()`'s ticker scope from `sp500 ∪ russell1000` (~1,025) to all active equities (~6,297), add a `max_tickers` budget to bound each run, order the input ticker list oldest-refreshed-first (NULL/never-fetched first), and move the call site from `jobs/monthly.py` (1 batch window/month) to `jobs/nightly.py` (~20 batch windows/month, Mon–Fri).
+**Rationale:** Cassia's explicit call, given no faster/priority lane for `sp500`/`russell1000` (considered and rejected — "pool everything, oldest-first" was the simpler choice): a single unified staleness queue across all equities is easier to reason about than a two-speed system, and nightly cadence reaches full coverage in ~3-4 weeks at a conservative ~300-400 tickers/run rather than waiting on a single monthly window. The existing staleness-gate + budget-cutoff mechanism (`financial_ingestion.py:33-47`) already implements "rotate through in stable order, skip what's fresh" — this just widens its input and gives it a real ceiling and deterministic ordering.
+**Consequences:** `sp500`/`russell1000` tickers may occasionally wait behind a backlog of never-before-fetched long-tail tickers immediately after this ships, since there's no priority lane — accepted tradeoff. `jobs/monthly.py` keeps security-master/ETF-info refresh (already unphased per ADR-10) but drops the fundamentals/estimates calls entirely.
+
+### 12.5 ADR-16 — Price backfill via existing batched `yf.download()`, not a new throttling mechanism
+
+**Decision:** Backfill full price history for the ~10,300 currently-uncovered tickers (`all_us_etf`, `mutual_fund`, non-Russell3000 equities) as a single one-time job using `price_ingestion.bulk_load()`'s existing 100-ticker-per-call `yf.download()` batching, then widen `nightly.py`'s `incremental_update()` ticker scope to the full active universe (~11,345) going forward.
+**Rationale:** Unlike fundamentals/estimates (one `yf.Ticker()` call per ticker), `price_ingestion.py` already batches — the ~10,300-ticker backfill is ~103 batch calls, not 10,300 individual ones, and the nightly incremental step (one day's OHLCV per ticker) is ~114 batch calls/night. Both are low enough volume that the "spread over many nights" mitigation used for fundamentals isn't needed here; the batching already absorbs the rate-limit risk. Depth: full history (matching what `sp500`/Russell tickers already have back to 2021), not a shortened window, so lookback-dependent signals (200MA, 52-week range) work uniformly regardless of which universe a ticker originated from.
+**Consequences:** Backfill job needs basic retry/backoff between batches as a safety margin, reusing the per-ticker try/except-continue pattern already fixed in `bulk_load()` (ADR-10). No new table or schema change — same `prices` table, just more rows.
+
+### 12.6 Module structure changes
+
+```
+data/
+├── security_master.py         # refresh() UPDATE changed to coalescing writes (§12.2)
+├── financial_ingestion.py     # + persists market_cap/market_cap_band (§12.3)
+jobs/
+├── nightly.py                 # + fundamentals/estimates rotation (moved from monthly.py, §12.4);
+│                               #   incremental_update() ticker scope widened to full universe (§12.5)
+├── monthly.py                 # − fundamentals/estimates calls removed (moved to nightly.py)
+scripts/ (or one-off, not scheduled)
+├── backfill_prices.py          # NEW — one-time full-history backfill for ~10,300 tickers (§12.5)
+```

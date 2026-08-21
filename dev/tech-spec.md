@@ -1,7 +1,7 @@
 # Technical Specification — Investment Tool
-> Version: 1.1 | Created: 2026-06-22 | Updated: 2026-08-19 | Status: Active
-> Arch design: `dev/arch-design.md` v1.2 | PRD: `pm/prd.md` (Phase 1: Security Master Foundation)
-> §1–21 cover the original screener pipeline (unchanged). §22 is the 2026-08-19 Phase 1 addendum.
+> Version: 1.2 | Created: 2026-06-22 | Updated: 2026-08-20 | Status: Active
+> Arch design: `dev/arch-design.md` v1.3 | PRD: `pm/prd.md` (Phase 1: Security Master Foundation)
+> §1–21 cover the original screener pipeline (unchanged). §22 is the 2026-08-19 Phase 1 addendum. §23 is the 2026-08-20 full-universe coverage addendum.
 
 ---
 
@@ -977,3 +977,103 @@ ALTER TABLE securities ADD COLUMN fund_category_date TEXT;       -- stale-gate f
 ### 22.7 Dependencies (additions to §20)
 
 No new third-party packages required — `requests` and `pandas` (already in §20) cover NASDAQ Trader's pipe-delimited files; `yfinance` (already in §20) covers both fund enrichment and the estimates fallback path.
+
+---
+
+## 23. Phase 0.5 Addendum (2026-08-20) — Full-Universe Coverage Expansion
+
+Scoped to the data-gap review confirming the security master should cover identity, fundamentals/estimates, and price history for all ~11,345 securities, not just `sp500 ∪ russell1000`. See `dev/arch-design.md` §12 for the ADRs behind these changes. §1–22 above are unchanged.
+
+### 23.1 `data/security_master.py` — `refresh()` fix
+
+Change the two UPDATE statements (existing-ticker path, `refresh()` ~line 214-222) from unconditional overwrite to coalescing:
+
+```sql
+UPDATE securities
+   SET name=?, exchange=?,
+       sector   = COALESCE(NULLIF(?, ''), sector),
+       industry = COALESCE(NULLIF(?, ''), industry),
+       security_type=?, active=1, updated_at=?
+ WHERE ticker=?
+```
+
+`NULLIF(?, '')` turns an incoming blank into `NULL`; `COALESCE` then falls back to the existing column value. A ticker's sector/industry can only be *set* or *left alone* by any given universe's refresh — never blanked. Applies to both the `existing` branch and should be verified as a no-op change for the `INSERT` branch (new tickers have no prior value to preserve, so `''` is fine there).
+
+**One-time repair task**, not part of the code change itself: after deploying, re-run `security_master.refresh(universe='sp500')`, `refresh(universe='russell1000')`, `refresh(universe='russell3000')` in that order to restore sector/industry for tickers wiped by the pre-fix bug.
+
+**Test:** add a regression case to `tests/unit/test_security_master.py` that mocks `all_us_equity`'s loader returning `sector=""` for a ticker that already has `sector="Technology"` in the DB, calls `refresh(universe='all_us_equity')`, and asserts `sector` is still `"Technology"` afterward — this directly replays the bug found 2026-08-20.
+
+### 23.2 `data/financial_ingestion.py` — persist `market_cap`/`market_cap_band`
+
+`_update_valuation_ratios()` (~line 166-186) already computes `market_cap = price * shares` from the same `info` dict fetched in `_refresh_one()`. Add a write to `securities`:
+
+```python
+def _band_for(market_cap: float | None) -> str | None:
+    if market_cap is None:
+        return None
+    if market_cap < 300e6:   return "micro"
+    if market_cap < 2e9:     return "small"
+    if market_cap < 10e9:    return "mid"
+    if market_cap < 200e9:   return "large"
+    return "mega"
+
+# in _update_valuation_ratios(), after computing market_cap:
+connection.execute(
+    "UPDATE securities SET market_cap=?, market_cap_band=? WHERE ticker=?",
+    (market_cap, _band_for(market_cap), ticker),
+)
+```
+
+No new yfinance call — rides along with the existing per-ticker fetch. Scope: only called when `market_cap` is successfully computed (i.e., `sharesOutstanding` was present in `info`); on the existing early-return-if-no-shares path, leave `market_cap`/`market_cap_band` untouched rather than nulling them out (avoids re-blanking a previously good value on a transient `info` miss — same coalescing principle as §23.1).
+
+**Test:** unit test for `_band_for()`'s threshold boundaries (micro/small/mid/large/mega), and a test asserting `securities.market_cap` is updated after `_refresh_one()` runs against a mocked `info` payload with `sharesOutstanding` set.
+
+### 23.3 `jobs/nightly.py` — fundamentals/estimates rotation (moved from `monthly.py`)
+
+```python
+# New step in nightly.py's execution sequence:
+equity_tickers = security_master.get_active_tickers(universe="all_us_equity")
+# Oldest-first ordering: NULLs (never fetched) first, then ascending last-refresh date
+ordered = connection.fetchall("""
+    SELECT s.ticker
+    FROM securities s
+    LEFT JOIN (SELECT ticker, MAX(report_date) AS last_report FROM financials GROUP BY ticker) f
+      ON f.ticker = s.ticker
+    WHERE s.active = 1 AND s.security_type = 'equity'
+    ORDER BY f.last_report IS NOT NULL, f.last_report ASC
+""")
+fin_result = financial_ingestion.refresh([r["ticker"] for r in ordered], max_tickers=350)
+# Same ordering pattern against estimates.updated_date for estimates_ingestion.refresh()
+```
+
+`max_tickers=350` is a starting budget, not a derived constant — tune against observed yfinance throughput during rollout (same "tune against throughput, not API cost" approach used for the original sp500/russell1000 budget per `dev/dev-plan.md` 0.5). At 350/night, 5 nights/week, full coverage of ~6,297 equities takes ~3.6 weeks.
+
+**Test:** unit test that the ordering query returns never-fetched tickers before stale-but-previously-fetched ones, and that `max_tickers` is respected against the widened list.
+
+### 23.4 `jobs/monthly.py` — scope reduction
+
+Remove the `financial_ingestion.refresh()` and `estimates_ingestion.refresh()` calls (previously unbounded, scoped to `sp500 ∪ russell1000`) — moved to `jobs/nightly.py` per §23.3. `monthly.py` retains security-master universe refresh (all 6 universes) and `etf_info_ingestion.refresh_etf_info()`, both already full-scope and unaffected by this addendum.
+
+### 23.5 Price backfill — one-time job + widened `incremental_update()`
+
+New one-off script (not scheduled, run manually once):
+
+```python
+# backfill_prices.py (or equivalent one-off invocation, not a jobs/*.py cron target)
+def run():
+    covered = connection.fetchall("SELECT DISTINCT ticker FROM prices")
+    covered_set = {r["ticker"] for r in covered}
+    all_tickers = security_master.get_active_tickers(universe="all_us_equity") \
+        + security_master.get_active_tickers(universe="all_us_etf") \
+        + security_master.get_active_tickers(universe="mutual_fund")
+    gap = [t for t in all_tickers if t not in covered_set]
+    result = price_ingestion.bulk_load(gap, years=5)  # existing 100-ticker-per-call batching
+```
+
+`jobs/nightly.py`'s existing `incremental_update()` call (line 46) widens its ticker list from `sp500 + etf(curated) + macro + index` to the full active universe once backfill completes — no change to `incremental_update()`'s internals, since it already batches at 100/call.
+
+**Test:** unit test confirming the gap-detection query (`covered_set` exclusion) correctly identifies untouched tickers; no new test needed for `bulk_load()`/`incremental_update()` internals since they're unchanged.
+
+### 23.6 Schema changes required
+
+None — `market_cap`/`market_cap_band` columns already exist (added in §22.6 but never populated until §23.2).
