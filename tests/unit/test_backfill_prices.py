@@ -1,8 +1,9 @@
 """
-Unit tests for backfill_prices.py's gap-detection query.
-No network access — price_ingestion.bulk_load() is mocked in run()'s test.
+Unit tests for backfill_prices.py's gap-detection and orchestration.
+Tests find_price_gap_tickers() against a real temp DB.
+Tests run() with mocked price_ingestion.bulk_load() to verify orchestration.
 """
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 import pytest
 
@@ -55,3 +56,27 @@ def test_find_price_gap_tickers_covers_all_three_universes(tmp_db):
     result = backfill_prices.find_price_gap_tickers()
 
     assert set(result) == {"EQUITY_GAP", "ETF_GAP", "FUND_GAP"}
+
+
+def test_run_calls_bulk_load_with_gap_tickers_and_years(tmp_db):
+    import backfill_prices
+
+    # Seed two gap tickers so find_price_gap_tickers returns non-empty list
+    _seed_security(tmp_db, "GAP1", "all_us_equity")
+    _seed_security(tmp_db, "GAP2", "all_us_etf")
+
+    # Mock price_ingestion.bulk_load to return a known dict
+    fake_result = {"loaded": 42, "failed": ["FAILED_TICKER"]}
+    with patch.object(backfill_prices, "price_ingestion") as mock_pi:
+        mock_pi.bulk_load.return_value = fake_result
+
+        result = backfill_prices.run(years=5)
+
+    # Verify bulk_load was called with the gap tickers and years=5
+    mock_pi.bulk_load.assert_called_once()
+    call_args = mock_pi.bulk_load.call_args
+    assert set(call_args[0][0]) == {"GAP1", "GAP2"}  # First positional arg: tickers list
+    assert call_args[1]["years"] == 5  # Keyword arg: years
+
+    # Verify run() returns the same dict from bulk_load
+    assert result == fake_result
