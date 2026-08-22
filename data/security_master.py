@@ -75,6 +75,13 @@ _NASDAQ_TRADER_URLS = {
 # real common-equity/ETF positions worth tracking in the security master.
 _EXCLUDED_SUFFIX_RE = re.compile(r".*[WRUZ]$")
 
+# NASDAQ Trader's symbol directory encodes preferred stock as TICKER$SERIES
+# (e.g. "BAC$L") or bare "TICKER$" — yfinance expects the dash-P convention
+# instead (e.g. "BAC-PL", "TY-P"). Confirmed by testing several conversions
+# live against yfinance (2026-08-21) after the Phase 0.5 price backfill
+# found 374 tickers failing under the unconverted $ form.
+_PREFERRED_STOCK_RE = re.compile(r"^([A-Z]+)\$([A-Z]?)$")
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Public loaders
@@ -548,11 +555,20 @@ def _upsert_instrument(conn, ticker: str, name: str, security_type: str, today: 
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _norm_ticker(val) -> str:
-    """Strip, replace dots with dashes, discard placeholder values, fix known dual-class tickers."""
+    """
+    Strip, replace dots with dashes, discard placeholder values, fix known
+    dual-class tickers, and convert NASDAQ Trader's preferred-stock $-notation
+    (e.g. BAC$L, or bare TY$) to yfinance's -P notation (BAC-PL, TY-P).
+    """
     t = str(val).strip().replace(".", "-")
     if t in ("-", "nan", ""):
         return ""
-    return _DUAL_CLASS_TICKER_FIX.get(t, t)
+    t = _DUAL_CLASS_TICKER_FIX.get(t, t)
+    m = _PREFERRED_STOCK_RE.match(t)
+    if m:
+        base, series = m.groups()
+        return f"{base}-P{series}"
+    return t
 
 
 def _norm_sector(val) -> str:

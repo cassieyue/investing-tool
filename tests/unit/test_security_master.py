@@ -249,6 +249,20 @@ def test_ishares_normalises_dot_tickers():
     assert _norm_ticker("  AAPL  ") == "AAPL"
 
 
+def test_norm_ticker_converts_preferred_stock_dollar_notation():
+    """
+    NASDAQ Trader's TICKER$SERIES (or bare TICKER$) preferred-stock notation
+    must convert to yfinance's TICKER-PSERIES form — found during the Phase 0.5
+    price backfill, where 374 tickers failed under the unconverted $ form.
+    """
+    from data.security_master import _norm_ticker
+    assert _norm_ticker("BAC$L") == "BAC-PL"
+    assert _norm_ticker("ATH$A") == "ATH-PA"
+    assert _norm_ticker("TY$") == "TY-P"
+    # Not a preferred-stock pattern — must not be mangled by the regex
+    assert _norm_ticker("AAPL") == "AAPL"
+
+
 # ── cross-universe removal fix ─────────────────────────────────────────────────
 
 def test_removal_does_not_deactivate_tickers_in_other_universes(tmp_db):
