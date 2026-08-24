@@ -69,7 +69,7 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 |---|------|------|--------|-------|
 | 0.5.1 | ✅ Change `refresh()`'s UPDATE to coalescing writes (`COALESCE(NULLIF(?, ''), sector)`) | S | `data/security_master.py` | Implemented per ADR-13, fixes sector/industry wipe bug. Verified in testing. |
 | 0.5.2 | ✅ Add regression test replaying the exact bug (mock blank-sector loader overwriting a real value) | S | `tests/unit/test_security_master.py` | 1 new regression test added (test_refresh_does_not_blank_existing_sector), all passing. |
-| 0.5.3 | ⬜ One-time repair: re-run `refresh()` for `sp500`/`russell1000`/`russell3000` against the live DB to restore wiped data | — | live DB | Deferred pending live DB confirmation — data operation not automated. |
+| 0.5.3 | ✅ One-time repair: re-run `refresh()` for `sp500`/`russell1000`/`russell3000` against the live DB to restore wiped data | — | live DB | Done 2026-08-21 via a full `jobs/monthly.py` run (its `_UNIVERSES` order already matches the required repair order). Sector coverage for active equities went from 272 to 2,579; AAPL/MSFT/JPM/XOM confirmed restored. |
 
 ### Track B — `market_cap`/`market_cap_band` population
 
@@ -92,8 +92,8 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
 | 0.5.10 | ✅ Write one-time backfill script for the ~10,300 tickers with zero/stale price history | M | `backfill_prices.py` (one-off, not scheduled) | Script written and unit-tested (`backfill_prices.py`, 3 tests in `tests/unit/test_backfill_prices.py`). Execution (0.5.11) deferred pending live-DB confirmation. |
-| 0.5.11 | ⬜ Run backfill against live DB | — | live DB | Deferred pending live DB confirmation — data operation not automated. |
-| 0.5.12 | ✅ Widen `jobs/nightly.py`'s `incremental_update()` ticker scope to the full active universe (~11,345) | S | `jobs/nightly.py` | Implemented and tested. Ready to activate after 0.5.11 completes. |
+| 0.5.11 | ✅ Run backfill against live DB | — | live DB | Done 2026-08-21. 8,694 → 4 tickers with zero price history (11,316 distinct tickers now covered, up from ~2,626 baseline). The 4 remaining are genuinely unusual/delisted (FBYDP, GFR-V, NE-A, SVA), not a systematic gap. Along the way, found and fixed a `_norm_ticker()` gap: NASDAQ Trader's `$`-notation preferred-stock tickers (e.g. `BAC$L`) weren't converting to yfinance's `-P` form — fixed, re-keyed 376 existing tickers, backfilled them too. |
+| 0.5.12 | ✅ Widen `jobs/nightly.py`'s `incremental_update()` ticker scope to the full active universe (~11,345) | S | `jobs/nightly.py` | Implemented, tested, and now safe to run live — 0.5.11's backfill is complete. |
 | 0.5.13 | ✅ Unit test: gap-detection query correctly identifies untouched tickers | S | new test file | Unit tests for gap detection implemented and passing. |
 
 ### Critical path
