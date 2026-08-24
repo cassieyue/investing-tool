@@ -46,16 +46,17 @@ def test_find_price_gap_tickers_excludes_covered(tmp_db):
     assert result == ["GAP"]
 
 
-def test_find_price_gap_tickers_covers_all_three_universes(tmp_db):
+def test_find_price_gap_tickers_covers_all_four_universes(tmp_db):
     import backfill_prices
 
     _seed_security(tmp_db, "EQUITY_GAP", "all_us_equity")
     _seed_security(tmp_db, "ETF_GAP", "all_us_etf")
     _seed_security(tmp_db, "FUND_GAP", "mutual_fund")
+    _seed_security(tmp_db, "^GAPIDX", "global_index")
 
     result = backfill_prices.find_price_gap_tickers()
 
-    assert set(result) == {"EQUITY_GAP", "ETF_GAP", "FUND_GAP"}
+    assert set(result) == {"EQUITY_GAP", "ETF_GAP", "FUND_GAP", "^GAPIDX"}
 
 
 def test_run_calls_bulk_load_with_gap_tickers_and_years(tmp_db):

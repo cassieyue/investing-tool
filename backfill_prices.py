@@ -20,7 +20,7 @@ logger = logging.getLogger("backfill_prices")
 from data import security_master, price_ingestion
 from db import connection
 
-_GAP_UNIVERSES = ("all_us_equity", "all_us_etf", "mutual_fund")
+_GAP_UNIVERSES = ("all_us_equity", "all_us_etf", "mutual_fund", "global_index")
 
 
 def find_price_gap_tickers() -> list[str]:

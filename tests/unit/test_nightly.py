@@ -102,7 +102,7 @@ def test_run_calls_fundamentals_and_estimates_every_night_not_just_monday(tmp_db
 def test_run_widens_price_update_to_full_universe(tmp_db):
     """
     incremental_update() must be called with tickers from all_us_equity/
-    all_us_etf/mutual_fund too, not just sp500/etf/macro/index.
+    all_us_etf/mutual_fund/global_index too, not just sp500/etf/macro/index.
     """
     import jobs.nightly as nightly
 
@@ -120,6 +120,15 @@ def test_run_widens_price_update_to_full_universe(tmp_db):
         "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('LONGTAIL', 'all_us_equity', '2026-01-01')",
         db_path=tmp_db,
     )
+    connection.execute(
+        """INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at)
+           VALUES ('^GSPC', 'S&P 500', 'etf', 1, '2026-01-01', '2026-01-01')""",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('^GSPC', 'global_index', '2026-01-01')",
+        db_path=tmp_db,
+    )
 
     with patch("jobs.nightly.price_ingestion") as mock_price, \
          patch("jobs.nightly.financial_ingestion") as mock_fin, \
@@ -133,3 +142,4 @@ def test_run_widens_price_update_to_full_universe(tmp_db):
     called_tickers = mock_price.incremental_update.call_args.args[0]
     assert "SP500_TICKER" in called_tickers
     assert "LONGTAIL" in called_tickers
+    assert "^GSPC" in called_tickers
