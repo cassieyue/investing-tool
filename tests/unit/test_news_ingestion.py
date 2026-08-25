@@ -203,3 +203,27 @@ def test_record_classification_rejects_invalid_sentiment(tmp_db):
         db_path=tmp_db,
     )
     assert row["sentiment"] is None
+
+
+def test_refresh_handles_content_none_gracefully(tmp_db):
+    """Regression: item with content=None must not crash the batch. Must continue processing."""
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    # Item with content=None (a real case from yfinance/Yahoo API)
+    bad_item = {"id": "story-none", "content": None}
+    # Good item mixed in after
+    good_item = _fake_news_item("story-1", "Apple unveils new Mac")
+
+    with patch.object(mod, "yf") as mock_yf:
+        mock_yf.Ticker.return_value = _fake_ticker([bad_item, good_item])
+        result = mod.refresh(["AAPL"])
+
+    # Batch must complete without raising; good item must be inserted
+    assert result["inserted"] == 1
+    assert result["failed"] == []
+    row = connection.fetchone(
+        "SELECT * FROM news_headlines WHERE ticker='AAPL' AND story_id='story-1'",
+        db_path=tmp_db,
+    )
+    assert row is not None
+    assert row["headline"] == "Apple unveils new Mac"

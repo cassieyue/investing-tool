@@ -43,7 +43,7 @@ def refresh(tickers: list[str]) -> dict:
             continue
 
         for item in items:
-            content = item.get("content", {})
+            content = item.get("content") or {}
             story_id = content.get("id") or item.get("id")
             title = content.get("title")
             if not story_id or not title:
