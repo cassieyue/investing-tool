@@ -114,6 +114,25 @@ CREATE TABLE IF NOT EXISTS estimates (
 );
 
 -- ─────────────────────────────────────────────────────────────────
+-- NEWS DATA
+-- ─────────────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS news_headlines (
+    ticker          TEXT NOT NULL REFERENCES securities(ticker),
+    story_id        TEXT NOT NULL,        -- yfinance's content.id — stable across tickers sharing a story
+    headline        TEXT NOT NULL,        -- content.title
+    summary         TEXT,                 -- content.summary
+    source          TEXT,                 -- content.provider.displayName
+    url             TEXT,                 -- content.canonicalUrl.url
+    published_at    TEXT NOT NULL,        -- content.pubDate, ISO 8601
+    fetched_at      TEXT NOT NULL,
+    sentiment       TEXT,                 -- positive / negative / neutral — NULL until classified
+    relevance       REAL,                 -- 0.0-1.0 — NULL until classified
+    classified_at   TEXT,                 -- NULL until classified
+    PRIMARY KEY (ticker, story_id)
+);
+
+-- ─────────────────────────────────────────────────────────────────
 -- MACRO DATA
 -- ─────────────────────────────────────────────────────────────────
 
@@ -287,3 +306,6 @@ CREATE INDEX IF NOT EXISTS idx_options_chains_snapshot
 
 CREATE INDEX IF NOT EXISTS idx_screener_runs_date
     ON screener_runs(run_date DESC, profile);
+
+CREATE INDEX IF NOT EXISTS idx_news_headlines_unclassified
+    ON news_headlines(ticker) WHERE sentiment IS NULL;
