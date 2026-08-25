@@ -1,0 +1,205 @@
+"""
+Unit tests for data/news_ingestion.py.
+All yfinance calls are mocked — no network access.
+"""
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+import config
+from db import connection
+
+
+@pytest.fixture
+def tmp_db(tmp_path):
+    db_path = tmp_path / "test_research.db"
+    connection.init_schema(db_path=str(db_path))
+    with patch.object(config, "DB_PATH", str(db_path)):
+        yield str(db_path)
+
+
+def _seed_security(tmp_db, ticker):
+    connection.execute(
+        """INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at)
+           VALUES (?, ?, 'equity', 1, '2026-01-01', '2026-01-01')""",
+        (ticker, ticker),
+        db_path=tmp_db,
+    )
+
+
+def _fake_news_item(story_id, title, summary="A summary.", source="Yahoo Finance",
+                     url="https://example.com/story", pub_date="2026-08-24T12:00:00Z"):
+    return {
+        "id": story_id,
+        "content": {
+            "id": story_id,
+            "title": title,
+            "summary": summary,
+            "pubDate": pub_date,
+            "provider": {"displayName": source},
+            "canonicalUrl": {"url": url},
+        },
+    }
+
+
+def _fake_ticker(news_items: list) -> MagicMock:
+    mock = MagicMock()
+    mock.news = news_items
+    return mock
+
+
+def test_refresh_inserts_headlines_with_all_fields_mapped(tmp_db):
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    item = _fake_news_item("story-1", "Apple unveils new Mac", summary="Details inside.",
+                            source="Yahoo Finance", url="https://example.com/apple",
+                            pub_date="2026-08-24T12:54:06Z")
+
+    with patch.object(mod, "yf") as mock_yf:
+        mock_yf.Ticker.return_value = _fake_ticker([item])
+        result = mod.refresh(["AAPL"])
+
+    assert result["inserted"] == 1
+    assert result["skipped"] == 0
+    assert result["failed"] == []
+    row = connection.fetchone(
+        "SELECT * FROM news_headlines WHERE ticker='AAPL' AND story_id='story-1'",
+        db_path=tmp_db,
+    )
+    assert row["headline"] == "Apple unveils new Mac"
+    assert row["summary"] == "Details inside."
+    assert row["source"] == "Yahoo Finance"
+    assert row["url"] == "https://example.com/apple"
+    assert row["published_at"] == "2026-08-24T12:54:06Z"
+    assert row["sentiment"] is None
+    assert row["relevance"] is None
+    assert row["classified_at"] is None
+
+
+def test_refresh_is_idempotent_on_repeated_calls(tmp_db):
+    """Calling refresh() twice with the same story must not duplicate or error."""
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    item = _fake_news_item("story-1", "Apple unveils new Mac")
+
+    with patch.object(mod, "yf") as mock_yf:
+        mock_yf.Ticker.return_value = _fake_ticker([item])
+        first = mod.refresh(["AAPL"])
+        second = mod.refresh(["AAPL"])
+
+    assert first["inserted"] == 1
+    assert second["inserted"] == 0
+    assert second["skipped"] == 1
+    rows = connection.fetchall(
+        "SELECT * FROM news_headlines WHERE ticker='AAPL' AND story_id='story-1'",
+        db_path=tmp_db,
+    )
+    assert len(rows) == 1
+
+
+def test_refresh_isolates_per_ticker_failure(tmp_db):
+    """One ticker's yf.Ticker(...).news raising must not prevent other tickers from being processed."""
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    _seed_security(tmp_db, "BROKEN")
+    good_item = _fake_news_item("story-1", "Apple unveils new Mac")
+
+    def _ticker_side_effect(ticker):
+        if ticker == "BROKEN":
+            raise Exception("network error")
+        return _fake_ticker([good_item])
+
+    with patch.object(mod, "yf") as mock_yf:
+        mock_yf.Ticker.side_effect = _ticker_side_effect
+        result = mod.refresh(["AAPL", "BROKEN"])
+
+    assert result["inserted"] == 1
+    assert result["failed"] == ["BROKEN"]
+    row = connection.fetchone(
+        "SELECT * FROM news_headlines WHERE ticker='AAPL' AND story_id='story-1'",
+        db_path=tmp_db,
+    )
+    assert row is not None
+
+
+def test_refresh_skips_item_with_no_story_id(tmp_db):
+    """An item missing both content.id and a top-level id must be skipped, not crash the batch."""
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    bad_item = {"content": {"title": "No id here", "pubDate": "2026-08-24T12:00:00Z"}}
+    good_item = _fake_news_item("story-1", "Apple unveils new Mac")
+
+    with patch.object(mod, "yf") as mock_yf:
+        mock_yf.Ticker.return_value = _fake_ticker([bad_item, good_item])
+        result = mod.refresh(["AAPL"])
+
+    assert result["inserted"] == 1
+    rows = connection.fetchall("SELECT * FROM news_headlines WHERE ticker='AAPL'", db_path=tmp_db)
+    assert len(rows) == 1
+
+
+def test_get_unclassified_headlines_returns_oldest_first_and_respects_limit(tmp_db):
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 's2', 'Newer story', '2026-08-24T00:00:00Z', '2026-08-24')""",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 's1', 'Older story', '2026-08-20T00:00:00Z', '2026-08-24')""",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        """INSERT INTO news_headlines
+           (ticker, story_id, headline, published_at, fetched_at, sentiment, relevance, classified_at)
+           VALUES ('AAPL', 's0', 'Already classified', '2026-08-19T00:00:00Z', '2026-08-24',
+                   'positive', 0.9, '2026-08-24')""",
+        db_path=tmp_db,
+    )
+
+    result = mod.get_unclassified_headlines(limit=1)
+
+    assert len(result) == 1
+    assert result[0]["story_id"] == "s1"
+    assert result[0]["headline"] == "Older story"
+
+
+def test_record_classification_writes_sentiment_relevance_and_timestamp(tmp_db):
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 's1', 'Some story', '2026-08-20T00:00:00Z', '2026-08-24')""",
+        db_path=tmp_db,
+    )
+
+    mod.record_classification("AAPL", "s1", "positive", 0.85)
+
+    row = connection.fetchone(
+        "SELECT sentiment, relevance, classified_at FROM news_headlines WHERE ticker='AAPL' AND story_id='s1'",
+        db_path=tmp_db,
+    )
+    assert row["sentiment"] == "positive"
+    assert row["relevance"] == pytest.approx(0.85)
+    assert row["classified_at"] is not None
+
+
+def test_record_classification_rejects_invalid_sentiment(tmp_db):
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 's1', 'Some story', '2026-08-20T00:00:00Z', '2026-08-24')""",
+        db_path=tmp_db,
+    )
+
+    with pytest.raises(ValueError, match="sentiment"):
+        mod.record_classification("AAPL", "s1", "bullish", 0.5)
+
+    row = connection.fetchone(
+        "SELECT sentiment FROM news_headlines WHERE ticker='AAPL' AND story_id='s1'",
+        db_path=tmp_db,
+    )
+    assert row["sentiment"] is None
