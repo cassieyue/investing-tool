@@ -1,7 +1,7 @@
 # Architecture Design — Investment Tool
-> Version: 1.3 | Created: 2026-06-22 | Updated: 2026-08-20 | Status: Active
+> Version: 1.4 | Created: 2026-06-22 | Updated: 2026-08-25 | Status: Active
 > PRD: `pm/prd.md` (Phase 1: Security Master Foundation) | Roadmap: `pm/roadmap.md` v2.0
-> §1–10 cover the original screener pipeline (unchanged). §11 is the 2026-08-19 Phase 1 addendum. §12 is the 2026-08-20 full-universe coverage addendum.
+> §1–10 cover the original screener pipeline (unchanged). §11 is the 2026-08-19 Phase 1 addendum. §12 is the 2026-08-20 full-universe coverage addendum. §13 is the 2026-08-25 news/sentiment addendum.
 
 ---
 
@@ -731,4 +731,41 @@ jobs/
 ├── monthly.py                 # − fundamentals/estimates calls removed (moved to nightly.py)
 scripts/ (or one-off, not scheduled)
 ├── backfill_prices.py          # NEW — one-time full-history backfill for ~10,300 tickers (§12.5)
+```
+
+---
+
+## 13. Phase 0.6 Addendum (2026-08-25) — News Headline Ingestion & Sentiment
+
+Pulled forward from `pm/brainstorm.md`'s "News/Sentiment Signal" (previously scoped Post-v1/P2) at Cassia's request — the current signal stack is entirely price + fundamentals, with no leading indicator. Scoped down from the original brainstorm note in two ways: (1) no shortlist mechanism exists yet (that's M1's screener), so this scopes to `sp500` instead; (2) sentiment classification runs through an interactive Claude Code session rather than an automated API call — see ADR-18.
+
+### 13.1 ADR-17 — yfinance `Ticker.news` as the headline source, not NewsAPI
+
+**Decision:** Fetch headlines via `yf.Ticker(ticker).news` (already a dependency, no new key) rather than NewsAPI's free tier (the brainstorm doc's original suggestion).
+**Rationale:** Confirmed live (2026-08-25) that `.news` returns a usable shape — `content.title`, `content.summary`, `content.pubDate`, `content.provider.displayName`, `content.canonicalUrl.url`, keyed by a stable `id` — with zero new setup. Matches the project's established preference (ADR-09, ADR-12) for free, no-auth sources over adding a new API-key dependency.
+**Consequences:** Coverage and depth are whatever Yahoo Finance surfaces per ticker (10 most recent stories observed in testing) — no control over source diversity the way a dedicated news aggregator would offer. Acceptable for a first pass; revisit if coverage proves too thin once this is in daily use.
+
+### 13.2 ADR-18 — Sentiment classification via interactive Claude Code, not the Anthropic API
+
+**Decision:** Headline sentiment/relevance classification happens when Cassia asks Claude Code to do it during a session — reading pending headlines from `news_headlines` and writing results back — not via a standalone `ANTHROPIC_API_KEY`-authenticated API call inside an unattended job.
+**Rationale:** Explicit choice by Cassia ("I want something just through Claude Code") — avoids provisioning and paying for a separate Anthropic API key for a project that otherwise runs entirely on free, no-key data sources. `CLAUDE.md`'s "AI components" line (thesis generation, earnings summarization, news sentiment — all "Claude API") is reinterpreted for this feature as "Claude Code, invoked interactively" rather than a programmatic API integration.
+**Consequences:** Classification is not real-time or guaranteed-fresh — headlines sit with `sentiment IS NULL` until a session classifies them. The "digest flag on spikes" and "sentiment trend in signal snapshot" ideas from the original brainstorm note depend on always-fresh classification and a digest system that doesn't exist yet (M1) — both explicitly deferred, not built here. This decision should be revisited if/when M1's automated weekly digest is built, since an unattended digest can't invoke an interactive Claude Code session.
+
+### 13.3 ADR-19 — Scoped to `sp500`, not a shortlist or the full universe
+
+**Decision:** `data/news_ingestion.py`'s nightly fetch targets the `sp500` tag (503 tickers), not the full active-equity universe (~6,297) and not a "shortlist" (doesn't exist yet).
+**Rationale:** The original brainstorm note scoped this to screener shortlist names, which don't exist until M1's `screener.py` is built. `sp500` is the closest existing stand-in — liquid, well-covered names most likely to have meaningful news, without the wasted-call volume of scanning the full long-tail universe (most of which rarely has news worth surfacing, per the same reasoning already applied to `gap_detection()`'s priority-universe scoping in the Phase 0.5 addendum, §12.5).
+**Consequences:** Once M1's screener produces a real shortlist, this should narrow further to just shortlisted names — smaller, more targeted, and better aligned with the original design intent. Tracked as follow-up work, not blocking this build.
+
+### 13.4 Module structure
+
+```
+data/
+├── news_ingestion.py           # NEW — fetches yf.Ticker(ticker).news, upserts into news_headlines;
+│                                #   also exposes get_unclassified_headlines() / record_classification()
+│                                #   for the interactive classification workflow (no automated caller)
+jobs/
+├── nightly.py                  # + new step: news_ingestion.refresh(sp500 tickers)
+db/
+├── schema.sql                  # + news_headlines table
 ```

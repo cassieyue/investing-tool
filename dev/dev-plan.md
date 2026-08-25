@@ -1,7 +1,7 @@
 # Development Plan — Investment Tool
-> Version: 1.3 | Created: 2026-06-22 | Updated: 2026-08-20 | Status: Active
-> Tech spec: `dev/tech-spec.md` v1.2 | Arch: `dev/arch-design.md` v1.3
-> Roadmap milestone: Phase 0 (Security Master Foundation) → Phase 0.5 (Full-Universe Coverage) → M1 (Wks 1–7) → M2 (Wks 8–10) → M3 (Wks 11–13)
+> Version: 1.4 | Created: 2026-06-22 | Updated: 2026-08-25 | Status: Active
+> Tech spec: `dev/tech-spec.md` v1.3 | Arch: `dev/arch-design.md` v1.4
+> Roadmap milestone: Phase 0 (Security Master Foundation) → Phase 0.5 (Full-Universe Coverage) → Phase 0.6 (News/Sentiment) → M1 (Wks 1–7) → M2 (Wks 8–10) → M3 (Wks 11–13)
 
 Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 
@@ -105,6 +105,29 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 - `market_cap`/`market_cap_band` populated for active equities after one nightly cycle (0.5.4)
 - Fundamentals/estimates coverage ratio for all active equities trending upward week-over-week via `job_log` (0.5.6–0.5.9)
 - Price history backfill complete for the ~10,300-ticker gap; `incremental_update()` covers the full active universe going forward (0.5.10–0.5.13)
+
+---
+
+## Phase 0.6 — News Headline Ingestion & Sentiment (2026-08-25 addendum)
+
+> Pulled forward from `pm/brainstorm.md`'s "News/Sentiment Signal" (previously Post-v1/P2) at Cassia's request. Scoped per `dev/arch-design.md` §13 (ADR-17–19) / `dev/tech-spec.md` §24. Sentiment classification runs interactively through Claude Code, not an automated API call — no `ANTHROPIC_API_KEY` dependency.
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| 0.6.1 | ⬜ Add `news_headlines` table to `db/schema.sql` | S | `db/schema.sql` | Per §24.1. `PRIMARY KEY (ticker, story_id)` — a story can span multiple tickers |
+| 0.6.2 | ⬜ Write `data/news_ingestion.py` — `refresh()`, `get_unclassified_headlines()`, `record_classification()` | M | `data/news_ingestion.py` | Per §24.2. `refresh()` uses `yf.Ticker(ticker).news`; `INSERT OR IGNORE` on the PK makes it idempotent, no staleness gate needed |
+| 0.6.3 | ⬜ Unit tests: refresh() upsert/dedup behavior, get_unclassified_headlines() ordering, record_classification() validation | M | `tests/unit/test_news_ingestion.py` | Mock `yf.Ticker(ticker).news`, no network access, matches existing ingestion-module test patterns |
+| 0.6.4 | ⬜ Wire `news_ingestion.refresh(equity_tickers)` into `jobs/nightly.py` | S | `jobs/nightly.py` | Per §24.3. Reuses the `equity_tickers` (`sp500`) variable already fetched in step 1 — no new query |
+| 0.6.5 | ⬜ One-time live run: confirm `jobs/nightly.py`'s next scheduled run populates `news_headlines` for sp500 | — | live DB | Verification, not a build task — confirm via `job_log` and a row count check, no manual trigger needed given the nightly schedule |
+
+### Explicitly out of scope for Phase 0.6
+- **Automated sentiment classification** — deliberately not built (ADR-18). Classification is a manual, on-request workflow performed interactively.
+- **"Sentiment trend in signal snapshot" / "digest flag on spikes"** — depend on M1's signal-snapshot/digest system, which doesn't exist yet. Revisit once M1 ships.
+- **Narrowing scope to a screener shortlist** — depends on M1's `screener.py`. Currently scoped to `sp500` as the closest stand-in (ADR-19); revisit once a real shortlist exists.
+
+### Phase 0.6 exit criteria
+- `news_headlines` table exists and `jobs/nightly.py` populates it nightly for `sp500` without manual intervention
+- At least one round-trip of the interactive classification workflow demonstrated (headlines classified, `sentiment`/`relevance`/`classified_at` populated)
 
 ---
 

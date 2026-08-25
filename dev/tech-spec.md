@@ -1,7 +1,7 @@
 # Technical Specification — Investment Tool
-> Version: 1.2 | Created: 2026-06-22 | Updated: 2026-08-20 | Status: Active
-> Arch design: `dev/arch-design.md` v1.3 | PRD: `pm/prd.md` (Phase 1: Security Master Foundation)
-> §1–21 cover the original screener pipeline (unchanged). §22 is the 2026-08-19 Phase 1 addendum. §23 is the 2026-08-20 full-universe coverage addendum.
+> Version: 1.3 | Created: 2026-06-22 | Updated: 2026-08-25 | Status: Active
+> Arch design: `dev/arch-design.md` v1.4 | PRD: `pm/prd.md` (Phase 1: Security Master Foundation)
+> §1–21 cover the original screener pipeline (unchanged). §22 is the 2026-08-19 Phase 1 addendum. §23 is the 2026-08-20 full-universe coverage addendum. §24 is the 2026-08-25 news/sentiment addendum.
 
 ---
 
@@ -1077,3 +1077,114 @@ def run():
 ### 23.6 Schema changes required
 
 None — `market_cap`/`market_cap_band` columns already exist (added in §22.6 but never populated until §23.2).
+
+---
+
+## 24. Phase 0.6 Addendum (2026-08-25) — News Headline Ingestion & Sentiment
+
+Scoped per `dev/arch-design.md` §13 (ADR-17 through ADR-19). §1–23 above are unchanged.
+
+### 24.1 Schema: `news_headlines`
+
+```sql
+CREATE TABLE IF NOT EXISTS news_headlines (
+    ticker          TEXT NOT NULL REFERENCES securities(ticker),
+    story_id        TEXT NOT NULL,        -- yfinance's content.id — stable across tickers sharing a story
+    headline        TEXT NOT NULL,        -- content.title
+    summary         TEXT,                 -- content.summary
+    source          TEXT,                 -- content.provider.displayName
+    url             TEXT,                 -- content.canonicalUrl.url
+    published_at    TEXT NOT NULL,        -- content.pubDate, ISO 8601
+    fetched_at      TEXT NOT NULL,
+    sentiment       TEXT,                 -- positive / negative / neutral — NULL until classified
+    relevance       REAL,                 -- 0.0-1.0 — NULL until classified
+    classified_at   TEXT,                 -- NULL until classified
+    PRIMARY KEY (ticker, story_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_news_headlines_unclassified
+    ON news_headlines(ticker) WHERE sentiment IS NULL;
+```
+
+`PRIMARY KEY (ticker, story_id)`, not `story_id` alone — a story can be returned for more than one ticker (e.g. a story mentioning both a company and its supplier), and relevance is inherently per-ticker. The partial index on unclassified rows keeps the interactive classification workflow's lookup query fast without needing to scan already-classified history.
+
+### 24.2 `data/news_ingestion.py` — NEW module
+
+```python
+"""
+News headline ingestion — fetches yf.Ticker(ticker).news and upserts into
+news_headlines. Classification (sentiment/relevance) happens separately,
+interactively through Claude Code — see get_unclassified_headlines() /
+record_classification() below. No automated caller classifies; this module
+only ever writes sentiment=NULL rows from refresh().
+"""
+
+def refresh(tickers: list[str]) -> dict:
+    """
+    For each ticker, fetch yf.Ticker(ticker).news and upsert any new stories
+    (INSERT OR IGNORE on (ticker, story_id) — already-seen stories are
+    silently skipped, not re-fetched or re-summarized).
+    Returns {inserted, skipped, failed}.
+    """
+    # for ticker in tickers:
+    #     try:
+    #         items = yf.Ticker(ticker).news or []
+    #     except Exception as exc:
+    #         failed.append(ticker); continue
+    #     for item in items:
+    #         content = item.get("content", {})
+    #         story_id = content.get("id") or item.get("id")
+    #         if not story_id:
+    #             continue
+    #         INSERT OR IGNORE INTO news_headlines
+    #             (ticker, story_id, headline, summary, source, url, published_at, fetched_at)
+    #         VALUES (?, ?, content["title"], content.get("summary"),
+    #                 content.get("provider", {}).get("displayName"),
+    #                 content.get("canonicalUrl", {}).get("url"),
+    #                 content["pubDate"], today)
+
+
+def get_unclassified_headlines(limit: int = 50) -> list[dict]:
+    """
+    Return up to `limit` rows where sentiment IS NULL, oldest published_at
+    first. Used by the interactive classification workflow — read these,
+    classify each, call record_classification() per row.
+    """
+
+
+def record_classification(ticker: str, story_id: str, sentiment: str, relevance: float) -> None:
+    """
+    UPDATE news_headlines SET sentiment=?, relevance=?, classified_at=?
+    WHERE ticker=? AND story_id=?. sentiment must be one of
+    'positive'/'negative'/'neutral' — validate and raise ValueError otherwise.
+    """
+```
+
+No `_STALE_DAYS`-style gate needed — `INSERT OR IGNORE` on the `(ticker, story_id)` primary key already makes `refresh()` idempotent-safe to call every night without re-processing stories already seen.
+
+### 24.3 `jobs/nightly.py` — new step
+
+Add a new step after the fundamentals/estimates rotation (§23.3), before security trend signals:
+
+```python
+        # N. News headline ingestion — sp500 only for now (ADR-19),
+        #    classification happens separately, interactively
+        try:
+            from data import news_ingestion
+            news_result = news_ingestion.refresh(equity_tickers)  # equity_tickers = sp500, already fetched in step 1
+            logger.info("News: inserted=%d skipped=%d failed=%d",
+                        news_result["inserted"], news_result["skipped"], len(news_result["failed"]))
+        except Exception as exc:
+            job_status = "partial"
+            logger.exception("news_ingestion.refresh failed: %s", exc)
+```
+
+Reuses the `equity_tickers` variable (`sp500` tag) already fetched at the top of `run()` for the security-trend step — no new `get_active_tickers()` call needed.
+
+### 24.4 Classification workflow (not code — a documented interactive procedure)
+
+No skill file or slash command is being built for this. When Cassia asks Claude Code to classify pending news, the procedure is: call `news_ingestion.get_unclassified_headlines()`, read each headline/summary, judge sentiment (positive/negative/neutral) and relevance (0.0–1.0, how directly the story concerns the ticker vs. a passing mention), then call `record_classification()` per row. This is a manual workflow performed by whoever (Claude Code) is asked to run it — not automated, not scheduled, not part of `jobs/nightly.py`.
+
+### 24.5 Dependencies
+
+None new — `yfinance` is already a dependency (used for prices, financials, estimates, fund info).

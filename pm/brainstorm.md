@@ -59,12 +59,17 @@ yfinance and FMP can go down or rate-limit; PRD NFRs don't specify fallbacks.
 - Stale data detection: flag tickers not updated in 2+ trading days
 - Pipeline health score in digest
 
-### 7. News / Sentiment Signal (Post-v1 opportunity)
+### 7. News / Sentiment Signal — pulled forward 2026-08-25, see Phase 0.6
 Current signal stack is entirely price + fundamentals; sentiment is a leading indicator.
-- Daily headline scan for shortlist names via NewsAPI (free tier)
-- Claude classifies: positive / negative / neutral + relevance
-- Sentiment trend in signal snapshot
-- Digest flag on spikes
+Headline ingestion (yfinance, not NewsAPI — no key needed) and manual/interactive
+classification (Claude Code, not an automated API call) built as Phase 0.6 —
+see `dev/arch-design.md` §13, `dev/tech-spec.md` §24, `dev/dev-plan.md` Phase 0.6.
+"Sentiment trend in signal snapshot" and "digest flag on spikes" remain deferred —
+they depend on M1's signal-snapshot/digest system, which doesn't exist yet.
+- ~~Daily headline scan for shortlist names via NewsAPI (free tier)~~ — scoped to `sp500` via yfinance instead (no shortlist mechanism exists yet)
+- ~~Claude classifies: positive / negative / neutral + relevance~~ — done interactively through Claude Code, not an automated API call
+- Sentiment trend in signal snapshot — still deferred (depends on M1)
+- Digest flag on spikes — still deferred (depends on M1)
 
 ### 8. Position Sizing Guidance (Post-v1 opportunity)
 Gap between "here are ideas" and "here's what to do with them."
@@ -85,7 +90,7 @@ Gap between "here are ideas" and "here's what to do with them."
 | Screener config profiles + explain | ❌ | P1 | Medium | Add to v1 |
 | Custom universe support | ❌ | P1 | Low | Add to v1 (config flag) |
 | Data source fallback | ❌ | P1 | Medium | Add to NFRs |
-| News sentiment signal | ❌ | P2 | Medium | Post-v1 |
+| News sentiment signal | 🔶 | P1 | Medium | In progress — Phase 0.6 (2026-08-25) |
 | Position sizing guidance | ❌ | P2 | Low | Post-v1 |
 
 ---
