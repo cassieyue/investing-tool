@@ -67,6 +67,23 @@ The investment tool's goal has shifted from "build one systematic-screener app" 
 
 ---
 
+## Now — Decision Support: Position Sizing & Risk/Return
+
+> Added 2026-08-26 — see `pm/prd.md`'s "PRD Addendum — Decision Support" for full requirements. Scoped to Cassia's own investing decisions only (parents' accounts explicitly excluded — see that item below). Runs in parallel with the Screener & Digest phase, not queued behind it — its core computation (statistical risk/return, position sizing) depends only on `prices` and `portfolio_positions`, both already live, not on `security_trend.py` or the screener.
+
+| Initiative | Theme | Owner | Status | Target Date | Success Metric |
+|-----------|-------|-------|--------|-------------|----------------|
+| Statistical risk/return profile per ticker (volatility, max drawdown, beta, Sharpe/Sortino) | Decision Support | Cassia | 🟡 Not started | TBD | Tickers with a computable profile: 0 → any active ticker with ≥60 trading days of history |
+| Correlation check against existing open positions | Decision Support | Cassia | 🟡 Not started | TBD | Correlation check available for Cassia's own open positions |
+| Position sizing (fresh capital) + rebalance/stop-loss flagging (existing positions) | Decision Support | Cassia | 🟡 Not started | TBD | Adopt + extend `portfolio/position_sizing.py` (currently untracked); 100% of open `portfolio_positions` rows monitored |
+| Interactive access via Claude Code session (pre-digest) | Decision Support | Cassia | 🟡 Not started | TBD | Usable standalone before `reports/digest.py` (Week 7) exists |
+
+### Exit criteria
+- All P0 items in `pm/prd.md`'s Decision Support addendum §3–4 pass acceptance criteria
+- `portfolio/position_sizing.py` formally adopted into the tracked codebase with tests
+
+---
+
 ## Later — Remaining Applications (undefined scope)
 
 > These have no detailed plan yet. Each should go through its own `/discovery` → `/define` before build work starts, once its turn comes in the sequence.
@@ -108,3 +125,4 @@ The investment tool's goal has shifted from "build one systematic-screener app" 
 |------|--------|--------|
 | 2026-06-22 | Initial roadmap (v1, single-app scope: screener + digest) | Cassia |
 | 2026-08-19 | Rewritten (v2.0) to reflect pivot: Foundation phase now precedes and gates all application work; original M1–M3 content preserved and repositioned as the "Screener & Digest" application phase; added Portfolio Tracking, AI Research & Valuation, and Reporting Layer as future application phases | Cassia (with AI assistance) |
+| 2026-08-26 | Added "Decision Support: Position Sizing & Risk/Return" as a new "Now" initiative, running in parallel with Screener & Digest (not blocked by it). Scoped to Cassia's own account only — kept explicitly distinct from the pre-existing "Portfolio tracker for parents' accounts" item in Later. | Cassia (with AI assistance) |

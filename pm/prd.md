@@ -151,3 +151,157 @@ Not applicable — this phase has no user-facing surface. It is a data-layer fou
 - Discovery summary from this session (2026-08-19): S&P-500-scoped fundamentals gap, 6-week automation outage, empty estimates table — all confirmed via direct DB queries, not assumptions
 - Comparative reference: `mjac-yue/investment-tool` (private, accepted as collaborator this session) — source for the NASDAQ Trader full-market loader pattern (FR-001/FR-004) and fund metadata enrichment pattern (FR-005)
 - Prior fixes this session (data quality, foundation to build on top of): dual-class ticker normalization, CVR/escrow ghost-position filtering, stale universe-tag deactivation bug, `bulk_load()` batch-retry via FMP fallback — all in `data/security_master.py` and `data/price_ingestion.py`, commit `a751f9e`
+
+---
+
+# PRD Addendum — Decision Support: Position Sizing & Risk/Return (2026-08-26)
+
+**Feature Name:** Decision Support — Position Sizing & Statistical Risk/Return
+**Author:** Cassia (solo PM/builder, with AI assistance)
+**Status:** Draft
+**Created:** 2026-08-26
+**Last Updated:** 2026-08-26
+**Target Release:** Buildable now, in parallel with M1 — does not block on or get blocked by Week 4 (`security_trend.py`) or Week 5 (screener)
+
+---
+
+## 1. Problem Statement
+
+Once the screener/digest (planned, not yet built) surfaces a stock, there is currently no systematic way to turn "this looks good" into "buy $X of it, sized against what I already hold, with a clear read on how risky it is relative to its expected return." Cassia today falls back on manual, ad-hoc sizing and risk judgment for her own investing decisions — the same "slow, inconsistent, hard to scale" problem the original project brief was created to eliminate, just one step further down the pipeline than fundamentals/signals/screening.
+
+An abandoned, never-committed module (`portfolio/position_sizing.py`, dated July, predating this project's active build phase) already attempts target-weight allocation sizing with stop-loss and rebalance-band flagging — direct evidence this need was felt independently before it was ever discussed as a roadmap item. The `portfolio_positions` schema table (`target_weight`, `shares`, `stop_loss_price`, etc.) has existed since an early phase, but the logic layer on top of it was never finished or wired to anything.
+
+**Who is affected:** Cassia, for her own investing decisions. (Her parents' 401k/brokerage accounts are explicitly out of scope for this round — see Non-Goals; that remains a separate roadmap item.)
+**How often:** Every time the screener/digest surfaces a candidate (weekly, once built) or whenever Cassia has fresh capital to deploy — not an edge case, but the necessary last step of the entire pipeline being built.
+**Impact if unsolved:** The screener and AI-thesis work (once built) produce ideas but never close the loop into an actual, sized decision — the manual bottleneck this project exists to remove simply moves one step later in the pipeline.
+
+---
+
+## 2. Goals & Success Metrics
+
+### Goals
+- [ ] Given a candidate ticker, compute a statistical risk/return profile (volatility, max drawdown, beta, Sharpe/Sortino, correlation to existing holdings) from data already in `prices` — no new data source required
+- [ ] Given fresh capital and a target weight/dollar amount, compute a recommended position size (shares + dollar amount)
+- [ ] Given an existing open position, compute rebalance/trim/add recommendations when weight drift exceeds a configurable band, and flag stop-loss breaches
+- [ ] Make this usable interactively (via a Claude Code session) before the digest exists, not gated on Week 5–7 landing first
+
+### Non-Goals (explicitly out of scope for v1)
+- **Parents' accounts** — this initiative covers Cassia's own investing decisions only. Her parents' 401k/brokerage accounts remain a separate, distinct roadmap item (`pm/roadmap.md`'s "Portfolio tracker for parents' 401k/brokerage accounts") and are not folded into this one.
+- Fundamental risk analysis (valuation vs. peers, leverage, earnings quality) — statistical/price-based risk only for this round; fundamental risk is a future consideration once this ships
+- Brokerage API integration, real-time account balance sync, or trade execution — unchanged from the original brief's non-goals; "capital available" is a manually-maintained figure, not a live balance
+- Tax-lot tracking, wash-sale rules, or account-type-aware (401k vs. taxable) constraints — sizing math is identical across stocks/ETFs/mutual funds in v1 (share count × price)
+- Automated position sizing that writes to `portfolio_positions` without an explicit action — this module computes and flags, mirroring `portfolio/position_sizing.py`'s own stated design principle ("does not place trades") and the same interactive-not-automated pattern already used for news classification (`data/news_ingestion.py`)
+- Digest integration — depends on `reports/digest.py` existing (Week 7, not built); this ships as a standalone, interactively-queryable module first
+
+### Success Metrics
+| Metric | Baseline | Target | Measurement Method |
+|--------|----------|--------|--------------------|
+| Tickers with a computable risk/return profile | 0 (module doesn't exist) | Any active ticker with ≥60 trading days of price history | Direct function call against `prices` |
+| Existing open positions with rebalance/stop-loss monitoring | 0 (module never wired to anything) | 100% of open `portfolio_positions` rows | `check_positions()` coverage vs. `portfolio_positions WHERE status='open'` |
+| New external dependencies required | N/A | 0 | `numpy`/`scipy` already installed (verified 2026-08-26); no new package needed |
+
+---
+
+## 3. User Stories
+
+> Single-user context — "user" below always refers to Cassia as builder/operator, sizing decisions for her own account only.
+
+### Must Have (P0)
+- **US-001:** As the builder, I want a statistical risk/return profile for any candidate ticker, so that I can judge whether its expected return justifies its risk before buying.
+  - **Acceptance Criteria:**
+    - Given a ticker with ≥60 trading days of price history, when I request its risk profile, then I get annualized volatility, max drawdown, beta vs. SPY, Sharpe ratio, and Sortino ratio
+    - Given a ticker with <60 trading days of history (e.g., a recent IPO), when I request its risk profile, then the function returns a clear "insufficient history" result rather than an error or a misleading number
+
+- **US-002:** As the builder, I want to know how a candidate ticker correlates with what I already hold, so that I don't unknowingly concentrate risk.
+  - **Acceptance Criteria:**
+    - Given my open positions, when I check a candidate ticker, then I get its price correlation against each open position, computed over the same trailing window as the risk profile
+
+- **US-003:** As the builder, I want a recommended position size when I have fresh capital to deploy, so that "buy this" becomes "buy $X / N shares" without me doing the math by hand.
+  - **Acceptance Criteria:**
+    - Given a target weight (or dollar amount) and a manually-entered capital-available figure, when I request a sizing recommendation, then I get shares, dollar amount, and an initial stop-loss price
+    - Given weights that don't sum to ~1.0 (±0.5%) across an allocation, when sizing runs, then it raises a clear error rather than silently under/over-allocating (reuses `portfolio/position_sizing.py`'s existing validation)
+
+- **US-004:** As the builder, I want rebalance and stop-loss flags on my existing open positions, so that drift and downside risk don't go unnoticed between digests.
+  - **Acceptance Criteria:**
+    - Given open positions in `portfolio_positions`, when I run a check as of a given date, then positions whose current weight has drifted beyond their `rebalance_band_pct` are flagged trim/add, and positions whose price has fallen through `stop_loss_price` are flagged separately
+    - Given this is checked, when results are returned, then no trade is placed and no `portfolio_positions` row is modified — flagging only
+
+### Should Have (P1)
+- **US-005:** As the builder, I want to query this interactively through a Claude Code session before the digest exists, so that this is useful immediately rather than blocked on Week 5–7.
+  - **Acceptance Criteria:**
+    - Given the module exists as a standalone Python module, when I ask a Claude Code session to check a ticker or my open positions, then it can call the module directly against the live database, the same way news classification is used today
+
+### Nice to Have (P2)
+- **US-006:** As the builder, I want this wired into the weekly digest once it exists, so that risk/sizing context appears automatically alongside every shortlisted name.
+  - **Acceptance Criteria:**
+    - Given `reports/digest.py` exists (Week 7), when the digest builds, then each shortlisted ticker's risk profile and a suggested size (given a configured default capital-available figure) appear in the digest output
+
+---
+
+## 4. Functional Requirements
+
+| ID | Requirement | Priority | Notes |
+|----|-------------|----------|-------|
+| FR-001 | System shall compute annualized volatility, max drawdown, beta vs. SPY, Sharpe ratio, and Sortino ratio for a ticker from `prices` | P0 | New module; `numpy`/`scipy` already installed, no new dependency |
+| FR-002 | System shall compute price correlation between a candidate ticker and each of Cassia's open positions | P0 | Same trailing window as FR-001; degrade gracefully on <60 days history |
+| FR-003 | System shall compute a recommended position size (shares, dollar amount, initial stop-loss) given a target weight/amount and available capital | P0 | Reuse `portfolio/position_sizing.py`'s `build_allocation()` validation logic (weights sum to ~1.0) |
+| FR-004 | System shall flag rebalance (trim/add) and stop-loss conditions for open `portfolio_positions` rows, without modifying any row | P0 | Reuse `portfolio/position_sizing.py`'s `check_positions()` — compute-and-flag only, matches its existing docstring intent |
+| FR-005 | System shall expose all of the above as directly callable functions usable from an interactive Claude Code session, independent of the digest | P0 | Mirrors `data/news_ingestion.py`'s interactive-not-automated pattern |
+| FR-006 | System shall support a manually-maintained "capital available" figure as a sizing input | P1 | No brokerage balance integration in v1 — manual entry only |
+| FR-007 | System shall surface risk/sizing context for shortlisted names in the weekly digest | P2 | Blocked on `reports/digest.py` (Week 7) existing — not required for v1 usefulness |
+
+---
+
+## 5. Non-Functional Requirements
+
+- **Performance:** Risk/return computation for a single ticker completes in <1s using existing `prices` data — no new API calls, no network dependency.
+- **Data integrity:** Any metric requiring a minimum history window (≥60 trading days) must degrade to an explicit "insufficient history" result rather than a silently misleading number — same pattern already planned for `signals/security_trend.py`'s skip logic.
+- **Reliability:** This module makes no automated writes — every function in scope for v1 is read/compute/flag only (`build_allocation()`'s writes to `portfolio_positions` are the one exception, and only happen on explicit call, never from a scheduled job).
+- **Compatibility:** No new external dependencies (`numpy`/`scipy` confirmed already installed 2026-08-26); all DB access through `db/connection.py`, consistent with the rest of the codebase.
+
+---
+
+## 6. UX / Design
+
+Not applicable in the traditional sense — no web UI (unchanged non-goal). The "interface" is a Python module called either interactively from a Claude Code session (P0, ships first) or from the future digest template (P2, ships later). No wireframes needed; `/design` can be skipped or reduced to defining the exact function signatures and output shapes if that level of detail is wanted before `/tech-plan`.
+
+---
+
+## 7. Technical Considerations
+
+- **No dependency on Week 4 or Week 5:** the statistical risk/return and sizing computations only need `prices` (already populated, 10.5M rows) and `portfolio_positions` (already exists, currently empty) — they do not need `signals/security_trend.py` or the screener to exist first. This can be built now, in parallel with the rest of M1, rather than waiting in a queue behind it.
+- **Reuse, don't rewrite:** `portfolio/position_sizing.py` (currently untracked, sitting outside git) already implements `build_allocation()`, `check_positions()`, and `close_position()` matching FR-003/FR-004 closely. The right move is to formally adopt it into the tracked codebase (add tests) rather than design it from scratch.
+- **New module needed:** nothing in the current codebase computes volatility/max-drawdown/beta/Sharpe/Sortino/correlation — this is new code, though straightforward given `prices` already has adjusted close history.
+- **Single account for now:** `portfolio_positions.allocation_name` already exists and could support multi-account scoping later without a schema change, but this round only needs a single allocation for Cassia's own account — no scoping design work needed until parents' accounts are actually taken up as their own initiative.
+- **Digest integration is a later, separate step:** FR-007 depends on `reports/digest.py` (Week 7) existing. Recommend shipping FR-001–FR-005 now as a standalone module, usable interactively, and revisiting FR-006/FR-007 once the digest phase starts.
+
+---
+
+## 8. Dependencies & Risks
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|-----------|--------|------------|
+| Without brokerage integration, "capital available" and actual holdings can drift out of sync with reality if not manually updated | Medium | Medium | Known v1 limitation — revisit brokerage integration only if manual upkeep proves unsustainable in practice |
+| Risk metrics computed from price history alone can mislead for thinly-traded or newly-listed tickers | Medium | Medium | Enforce the ≥60-trading-day minimum (FR-001/FR-002) and degrade explicitly rather than showing a number |
+| `portfolio/position_sizing.py` was written in isolation (July, pre-dating this project's current conventions) and may not match current DB-access/testing patterns | Low | Low | Treat adoption as its own small task with tests, not a copy-paste; review against current `db/connection.py` usage conventions before merging |
+
+**Dependencies:**
+- [x] `portfolio_positions` schema table — already exists, no migration needed
+- [x] `prices` table with sufficient history — already exists, 10.5M rows live
+
+---
+
+## 9. Open Questions
+
+| # | Question | Owner | Due Date | Resolution |
+|---|----------|-------|----------|------------|
+| 1 | Does every screener shortlist name get auto-sized, or only ones flagged for consideration? | Cassia | Before `/tech-plan` | **Proposed 2026-08-26:** every shortlisted name gets a risk profile computed for display (cheap, read-only), but committing an actual sized position (writing to `portfolio_positions`) always requires an explicit call — never automatic, matching FR-004's compute-and-flag-only design. |
+| 2 | Is there an existing "capital available" figure Cassia maintains, or does this need a new manual input? | Cassia | Before `/tech-plan` | **Proposed 2026-08-26:** new manually-maintained figure (FR-006) — no brokerage balance sync in v1 (non-goal). |
+| 3 | Reuse the abandoned `position_sizing.py` logic, or redesign now that the destination (screener-integrated) is clearer? | Cassia | Before `/tech-plan` | **Proposed 2026-08-26:** reuse and extend (see Technical Considerations) — its core logic already matches FR-003/FR-004 as-is. |
+
+---
+
+## 10. Appendix
+
+- Discovery summary (2026-08-26): problem hypothesis, existing signals (abandoned `portfolio/position_sizing.py`, pre-existing `portfolio_positions` schema, roadmap's undefined-scope "AI deep-dive valuation" item), and a competitive scan (Portfolio Visualizer and similar calculators provide the statistical risk metrics as a category, but analyze a manually-input portfolio disconnected from any systematic signal pipeline — this tool's differentiation is closing that loop, since it already owns both the signal generation and the price data most standalone calculators must import from the user)
+- Note: `pm/roadmap.md`'s "Later" section separately lists "Portfolio tracker for parents' 401k/brokerage accounts" — that item is intentionally **not** folded into this initiative (see Non-Goals). It remains its own, distinct future initiative, unrelated in scope to this one for now.
