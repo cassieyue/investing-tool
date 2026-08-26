@@ -168,6 +168,38 @@ def test_successful_ticker_gets_attempt_stamped(tmp_db):
     assert row["corporate_actions_attempted_at"] == date.today().isoformat()
 
 
+def test_one_ticker_failure_does_not_abort_multi_ticker_batch(tmp_db):
+    """
+    Global Constraint: one ticker's failure must never abort the batch.
+    The existing single-ticker failure test doesn't actually prove this for
+    a multi-ticker batch — this one does.
+    """
+    import data.corporate_actions_ingestion as mod
+    _seed_security(tmp_db, "BAD")
+    _seed_security(tmp_db, "GOOD")
+    good_actions = _fake_actions_df({"2026-02-15": (0.0, 4.0)})
+
+    def _side_effect(ticker):
+        if ticker == "BAD":
+            raise Exception("network error")
+        return _fake_ticker(good_actions)
+
+    with patch.object(mod, "yf") as mock_yf:
+        mock_yf.Ticker.side_effect = _side_effect
+        result = mod.refresh(["BAD", "GOOD"])
+
+    assert result["failed"] == ["BAD"]
+    assert result["updated"] == 1
+    rows = connection.fetchall(
+        "SELECT action_date, action_type, value FROM corporate_actions WHERE ticker='GOOD'",
+        db_path=tmp_db,
+    )
+    assert len(rows) == 1
+    assert rows[0]["action_date"] == "2026-02-15"
+    assert rows[0]["action_type"] == "split"
+    assert rows[0]["value"] == pytest.approx(4.0)
+
+
 def test_max_tickers_budget_stops_early(tmp_db):
     import data.corporate_actions_ingestion as mod
     for t in ("A", "B", "C"):

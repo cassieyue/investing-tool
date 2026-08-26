@@ -256,6 +256,27 @@ def test_corporate_actions_ordered_tickers_includes_etf_excludes_inactive(tmp_db
     assert "INACTIVE" not in result
 
 
+def test_corporate_actions_ordered_tickers_excludes_index_and_macro_tickers(tmp_db):
+    """
+    Index benchmarks and macro instruments (e.g. ^GSPC, ^VIX) are stored with
+    security_type='etf' but can never split or pay a dividend — they must not
+    burn a ticker-slot in the corporate-actions rotation.
+    """
+    import jobs.nightly as nightly
+
+    _seed_equity(tmp_db, "ACTIVE")
+    connection.execute(
+        """INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at)
+           VALUES ('^GSPC', 'S&P 500', 'etf', 1, '2026-01-01', '2026-01-01')""",
+        db_path=tmp_db,
+    )
+
+    result = nightly._corporate_actions_ordered_tickers()
+
+    assert "ACTIVE" in result
+    assert "^GSPC" not in result
+
+
 def test_run_calls_corporate_actions_refresh_with_budget(tmp_db):
     import jobs.nightly as nightly
 

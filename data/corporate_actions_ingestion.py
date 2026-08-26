@@ -54,18 +54,17 @@ def refresh(tickers: list[str], max_tickers: int = None) -> dict:
 
         try:
             actions = yf.Ticker(ticker).actions
+            rows_to_insert = []
             for action_date, row_data in actions.iterrows():
                 iso_date = action_date.strftime("%Y-%m-%d")
                 split_ratio = row_data.get("Stock Splits", 0.0)
                 dividend = row_data.get("Dividends", 0.0)
                 if split_ratio:
-                    connection.execute(
-                        _INSERT_SQL, (ticker, iso_date, "split", float(split_ratio), today)
-                    )
+                    rows_to_insert.append((ticker, iso_date, "split", float(split_ratio), today))
                 if dividend:
-                    connection.execute(
-                        _INSERT_SQL, (ticker, iso_date, "dividend", float(dividend), today)
-                    )
+                    rows_to_insert.append((ticker, iso_date, "dividend", float(dividend), today))
+            if rows_to_insert:
+                connection.executemany(_INSERT_SQL, rows_to_insert)
             updated += 1
         except Exception as exc:
             logger.warning("corporate_actions_ingestion failed for %s: %s", ticker, exc)

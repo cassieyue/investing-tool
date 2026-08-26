@@ -290,7 +290,7 @@ def _update_info_derived_fields(ticker: str, info: dict) -> None:
             (dividend_rate, ticker),
         )
 
-    first_trade_ms = info.get("firstTradeDateMilliseconds")
+    first_trade_ms = _safe_float(info.get("firstTradeDateMilliseconds"))
     if first_trade_ms:
         listed_date = _parse_earnings_date(first_trade_ms / 1000)
         if listed_date:
