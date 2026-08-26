@@ -26,7 +26,7 @@ logger = logging.getLogger("nightly")
 
 import config
 from db import connection
-from data import price_ingestion, security_master, financial_ingestion, estimates_ingestion, news_ingestion
+from data import price_ingestion, security_master, financial_ingestion, estimates_ingestion, news_ingestion, fred_ingestion
 
 _FUNDAMENTALS_BUDGET = 350  # starting point — tune against observed yfinance throughput
 
@@ -100,6 +100,16 @@ def run(as_of_date: str = None) -> None:
             "Prices: updated=%d skipped=%d failed=%d",
             price_result["updated"], price_result["skipped"], len(price_result["failed"]),
         )
+
+        # Yield curve / risk-free rate refresh — cheap, independent of the
+        # ticker rotation; feeds signals/macro_regime.py's factors and
+        # portfolio/risk_metrics.py + portfolio/optimizer.py's risk-free rate
+        try:
+            fred_result = fred_ingestion.fetch_latest()
+            logger.info("Yield curve: %s", fred_result)
+        except Exception as exc:
+            job_status = "partial"
+            logger.exception("fred_ingestion.fetch_latest failed: %s", exc)
 
         # 3. Fundamentals + estimates rotation — full equity universe,
         #    oldest-first, budget-capped. Runs every night (no weekday gate).
