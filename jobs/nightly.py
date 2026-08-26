@@ -3,8 +3,10 @@ Nightly job — runs after market close (scheduled 6:30 PM ET Mon–Fri).
 1. Incremental price update for all active securities
 2. Fundamentals + estimates rotation — full equity universe, oldest-first,
    budget-capped per run (Phase 0.5 — replaces the old Monday-only sp500 call)
-3. Daily security trend signals
-4. Gap detection (runs inside price incremental update)
+3. News headline ingestion — sp500 only (Phase 0.6); classification is
+   interactive, not automated, and happens outside this job
+4. Daily security trend signals
+5. Gap detection (runs inside price incremental update)
 Logs all activity to job_log table.
 """
 import argparse
@@ -22,7 +24,7 @@ logger = logging.getLogger("nightly")
 
 import config
 from db import connection
-from data import price_ingestion, security_master, financial_ingestion, estimates_ingestion
+from data import price_ingestion, security_master, financial_ingestion, estimates_ingestion, news_ingestion
 
 _FUNDAMENTALS_BUDGET = 350  # starting point — tune against observed yfinance throughput
 
@@ -125,7 +127,21 @@ def run(as_of_date: str = None) -> None:
             job_status = "partial"
             logger.exception("estimates_ingestion.refresh failed: %s", exc)
 
-        # 4. Security trend signals
+        # 4. News headline ingestion — sp500 only for now (ADR-19),
+        #    classification happens separately, interactively
+        try:
+            news_result = news_ingestion.refresh(equity_tickers)
+            logger.info(
+                "News: inserted=%d skipped=%d failed=%d",
+                news_result["inserted"], news_result["skipped"], len(news_result["failed"]),
+            )
+            if news_result["failed"]:
+                job_status = "partial"
+        except Exception as exc:
+            job_status = "partial"
+            logger.exception("news_ingestion.refresh failed: %s", exc)
+
+        # 5. Security trend signals
         logger.info("Computing daily security trend signals...")
         try:
             from signals import security_trend

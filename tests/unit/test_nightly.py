@@ -143,3 +143,52 @@ def test_run_widens_price_update_to_full_universe(tmp_db):
     assert "SP500_TICKER" in called_tickers
     assert "LONGTAIL" in called_tickers
     assert "^GSPC" in called_tickers
+
+
+def test_run_calls_news_ingestion_refresh_with_sp500_tickers(tmp_db):
+    """News ingestion must run every night, scoped to the sp500 tag."""
+    import jobs.nightly as nightly
+
+    _seed_equity(tmp_db, "AAPL")
+    connection.execute(
+        "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('AAPL', 'sp500', '2026-01-01')",
+        db_path=tmp_db,
+    )
+
+    with patch("jobs.nightly.price_ingestion") as mock_price, \
+         patch("jobs.nightly.financial_ingestion") as mock_fin, \
+         patch("jobs.nightly.estimates_ingestion") as mock_est, \
+         patch("jobs.nightly.news_ingestion") as mock_news:
+        mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
+        mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_news.refresh.return_value = {"inserted": 0, "skipped": 0, "failed": []}
+
+        nightly.run(as_of_date="2026-08-25")
+
+    mock_news.refresh.assert_called_once()
+    called_tickers = mock_news.refresh.call_args.args[0]
+    assert "AAPL" in called_tickers
+
+
+def test_run_marks_partial_when_news_ingestion_fails(tmp_db):
+    import jobs.nightly as nightly
+
+    _seed_equity(tmp_db, "AAPL")
+
+    with patch("jobs.nightly.price_ingestion") as mock_price, \
+         patch("jobs.nightly.financial_ingestion") as mock_fin, \
+         patch("jobs.nightly.estimates_ingestion") as mock_est, \
+         patch("jobs.nightly.news_ingestion") as mock_news:
+        mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
+        mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_news.refresh.side_effect = Exception("yfinance down")
+
+        nightly.run(as_of_date="2026-08-25")
+
+    row = connection.fetchone(
+        "SELECT status FROM job_log WHERE job_name='nightly' ORDER BY id DESC LIMIT 1",
+        db_path=tmp_db,
+    )
+    assert row["status"] == "partial"
