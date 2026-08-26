@@ -3,7 +3,9 @@ Nightly job — runs after market close (scheduled 6:30 PM ET Mon–Fri).
 1. Incremental price update for all active securities
 2. Fundamentals + estimates rotation — full equity universe, oldest-first,
    budget-capped per run (Phase 0.5 — replaces the old Monday-only sp500 call)
-3. News headline ingestion — sp500 only (Phase 0.6); classification is
+3. News headline ingestion — sp500 + curated sector/macro/index/global-index
+   tickers (Phase 0.6, widened 2026-08-25 to cover market-wide and
+   sector-level news, not just company-specific); classification is
    interactive, not automated, and happens outside this job
 4. Daily security trend signals
 5. Gap detection (runs inside price incremental update)
@@ -127,10 +129,17 @@ def run(as_of_date: str = None) -> None:
             job_status = "partial"
             logger.exception("estimates_ingestion.refresh failed: %s", exc)
 
-        # 4. News headline ingestion — sp500 only for now (ADR-19),
-        #    classification happens separately, interactively
+        # 4. News headline ingestion — sp500 (company-specific) plus curated
+        #    sector ETFs, macro instruments, index benchmarks, and global
+        #    indices (sector/market-wide news) — same news_ingestion.refresh()
+        #    used identically for all of them, just a wider ticker list.
+        #    Classification happens separately, interactively.
         try:
-            news_result = news_ingestion.refresh(equity_tickers)
+            news_tickers = list(set(
+                equity_tickers + etf_tickers + macro_tickers
+                + index_tickers + global_index_tickers
+            ))
+            news_result = news_ingestion.refresh(news_tickers)
             logger.info(
                 "News: inserted=%d skipped=%d failed=%d",
                 news_result["inserted"], news_result["skipped"], len(news_result["failed"]),

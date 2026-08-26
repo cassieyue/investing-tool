@@ -145,13 +145,35 @@ def test_run_widens_price_update_to_full_universe(tmp_db):
     assert "^GSPC" in called_tickers
 
 
-def test_run_calls_news_ingestion_refresh_with_sp500_tickers(tmp_db):
-    """News ingestion must run every night, scoped to the sp500 tag."""
+def test_run_calls_news_ingestion_refresh_with_sp500_and_sector_macro_index_tickers(tmp_db):
+    """
+    News ingestion must run every night, covering sp500 (company-specific
+    news) plus curated sector/macro/index/global-index tickers (sector and
+    market-wide news) — the same refresh() call, just a wider ticker list.
+    """
     import jobs.nightly as nightly
 
     _seed_equity(tmp_db, "AAPL")
     connection.execute(
         "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('AAPL', 'sp500', '2026-01-01')",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        """INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at)
+           VALUES ('XLK', 'Technology ETF', 'etf', 1, '2026-01-01', '2026-01-01')""",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('XLK', 'etf', '2026-01-01')",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        """INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at)
+           VALUES ('^GSPC', 'S&P 500', 'etf', 1, '2026-01-01', '2026-01-01')""",
+        db_path=tmp_db,
+    )
+    connection.execute(
+        "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('^GSPC', 'global_index', '2026-01-01')",
         db_path=tmp_db,
     )
 
@@ -169,6 +191,8 @@ def test_run_calls_news_ingestion_refresh_with_sp500_tickers(tmp_db):
     mock_news.refresh.assert_called_once()
     called_tickers = mock_news.refresh.call_args.args[0]
     assert "AAPL" in called_tickers
+    assert "XLK" in called_tickers
+    assert "^GSPC" in called_tickers
 
 
 def test_run_marks_partial_when_news_ingestion_fails(tmp_db):
