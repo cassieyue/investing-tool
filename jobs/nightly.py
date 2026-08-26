@@ -26,7 +26,7 @@ logger = logging.getLogger("nightly")
 
 import config
 from db import connection
-from data import price_ingestion, security_master, financial_ingestion, estimates_ingestion, news_ingestion
+from data import price_ingestion, security_master, financial_ingestion, estimates_ingestion, news_ingestion, corporate_actions_ingestion
 
 _FUNDAMENTALS_BUDGET = 350  # starting point — tune against observed yfinance throughput
 
@@ -56,6 +56,20 @@ def _estimates_ordered_tickers() -> list[str]:
            FROM securities
            WHERE active = 1 AND security_type = 'equity'
            ORDER BY (estimates_attempted_at IS NOT NULL), estimates_attempted_at ASC, ticker ASC"""
+    )
+    return [r["ticker"] for r in rows]
+
+
+def _corporate_actions_ordered_tickers() -> list[str]:
+    """Same ordering as _financials_ordered_tickers(), keyed off
+    corporate_actions_attempted_at, covering equity + etf security types
+    (funds can split/pay dividends too, unlike mutual funds' NAV-based pricing)."""
+    rows = connection.fetchall(
+        """SELECT ticker
+           FROM securities
+           WHERE active = 1 AND security_type IN ('equity', 'etf')
+           ORDER BY (corporate_actions_attempted_at IS NOT NULL),
+                    corporate_actions_attempted_at ASC, ticker ASC"""
     )
     return [r["ticker"] for r in rows]
 
@@ -128,6 +142,21 @@ def run(as_of_date: str = None) -> None:
         except Exception as exc:
             job_status = "partial"
             logger.exception("estimates_ingestion.refresh failed: %s", exc)
+
+        # Corporate actions (splits/dividends) — equity + ETF tickers,
+        # oldest-corporate_actions_attempted_at-first, same budget as fundamentals
+        try:
+            ca_tickers = _corporate_actions_ordered_tickers()
+            ca_result = corporate_actions_ingestion.refresh(ca_tickers, max_tickers=_FUNDAMENTALS_BUDGET)
+            rows_processed += ca_result["updated"]
+            logger.info(
+                "Corporate actions: updated=%d skipped=%d failed=%d budget_hit=%s",
+                ca_result["updated"], ca_result["skipped"],
+                len(ca_result["failed"]), ca_result["budget_hit"],
+            )
+        except Exception as exc:
+            job_status = "partial"
+            logger.exception("corporate_actions_ingestion.refresh failed: %s", exc)
 
         # 4. News headline ingestion — sp500 (company-specific) plus curated
         #    sector ETFs, macro instruments, index benchmarks, and global
