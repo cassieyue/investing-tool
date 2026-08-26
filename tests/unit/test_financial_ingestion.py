@@ -180,6 +180,90 @@ def test_update_info_derived_fields_skips_earnings_calendar_when_missing(tmp_db)
     assert row is None
 
 
+def test_update_info_derived_fields_writes_country_currency_beta_shares(tmp_db):
+    from data.financial_ingestion import _update_info_derived_fields
+    _seed_equity_for_info(tmp_db, "NEWCO")
+
+    _update_info_derived_fields("NEWCO", {
+        "country": "United States", "currency": "USD",
+        "beta": 1.24, "sharesOutstanding": 15_000_000_000,
+    })
+
+    row = connection.fetchone(
+        "SELECT country, currency, beta, shares_outstanding FROM securities WHERE ticker='NEWCO'",
+        db_path=tmp_db,
+    )
+    assert row["country"] == "United States"
+    assert row["currency"] == "USD"
+    assert row["beta"] == pytest.approx(1.24)
+    assert row["shares_outstanding"] == pytest.approx(15_000_000_000)
+
+
+def test_update_info_derived_fields_writes_beta_zero(tmp_db):
+    """beta=0.0 is a valid value and must be written, not treated as missing."""
+    from data.financial_ingestion import _update_info_derived_fields
+    _seed_equity_for_info(tmp_db, "NEWCO")
+
+    _update_info_derived_fields("NEWCO", {"beta": 0.0})
+
+    row = connection.fetchone("SELECT beta FROM securities WHERE ticker='NEWCO'", db_path=tmp_db)
+    assert row["beta"] == pytest.approx(0.0)
+
+
+def test_update_info_derived_fields_does_not_overwrite_country_currency_on_transient_miss(tmp_db):
+    from data.financial_ingestion import _update_info_derived_fields
+    _seed_equity_for_info(tmp_db, "NEWCO")
+    connection.execute(
+        "UPDATE securities SET country='Canada', currency='CAD' WHERE ticker='NEWCO'", db_path=tmp_db,
+    )
+
+    _update_info_derived_fields("NEWCO", {})
+
+    row = connection.fetchone(
+        "SELECT country, currency FROM securities WHERE ticker='NEWCO'", db_path=tmp_db,
+    )
+    assert row["country"] == "Canada"
+    assert row["currency"] == "CAD"
+
+
+def test_update_info_derived_fields_writes_dividend_rate(tmp_db):
+    from data.financial_ingestion import _update_info_derived_fields
+    _seed_equity_for_info(tmp_db, "NEWCO")
+
+    _update_info_derived_fields("NEWCO", {"dividendRate": 1.08})
+
+    row = connection.fetchone("SELECT dividend_rate FROM securities WHERE ticker='NEWCO'", db_path=tmp_db)
+    assert row["dividend_rate"] == pytest.approx(1.08)
+
+
+def test_update_info_derived_fields_writes_listed_date_from_milliseconds(tmp_db):
+    from data.financial_ingestion import _update_info_derived_fields
+    _seed_equity_for_info(tmp_db, "NEWCO")
+
+    _update_info_derived_fields("NEWCO", {"firstTradeDateMilliseconds": 1787774400000})  # 2026-08-26 UTC
+
+    row = connection.fetchone("SELECT listed_date FROM securities WHERE ticker='NEWCO'", db_path=tmp_db)
+    assert row["listed_date"] == "2026-08-26"
+
+
+def test_update_info_derived_fields_skips_profile_fields_when_info_empty(tmp_db):
+    """An empty info dict must leave all new profile columns untouched (None), not error."""
+    from data.financial_ingestion import _update_info_derived_fields
+    _seed_equity_for_info(tmp_db, "NEWCO")
+
+    _update_info_derived_fields("NEWCO", {})
+
+    row = connection.fetchone(
+        "SELECT country, currency, beta, shares_outstanding, listed_date FROM securities WHERE ticker='NEWCO'",
+        db_path=tmp_db,
+    )
+    assert row["country"] is None
+    assert row["currency"] is None
+    assert row["beta"] is None
+    assert row["shares_outstanding"] is None
+    assert row["listed_date"] is None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # refresh() staleness gate + attempt stamping
 # ─────────────────────────────────────────────────────────────────────────────

@@ -229,7 +229,8 @@ def _update_valuation_ratios(ticker: str, info: dict) -> None:
 
 def _update_info_derived_fields(ticker: str, info: dict) -> None:
     """
-    Populate sector/industry/market_cap/market_cap_band/description on
+    Populate sector/industry/market_cap/market_cap_band/description/
+    country/currency/beta/shares_outstanding/dividend_rate/listed_date on
     securities, and next_earnings_date on earnings_calendar, from the same
     yfinance .info payload already fetched in _refresh_one() — independent
     of whether quarterly financials/TTM computation succeeds, since none of
@@ -260,6 +261,43 @@ def _update_info_derived_fields(ticker: str, info: dict) -> None:
             "UPDATE securities SET description=? WHERE ticker=?",
             (description[:500], ticker),
         )
+
+    country = info.get("country")
+    currency = info.get("currency")
+    if country or currency:
+        connection.execute(
+            """UPDATE securities
+               SET country=COALESCE(?, country), currency=COALESCE(?, currency)
+               WHERE ticker=?""",
+            (country, currency, ticker),
+        )
+
+    beta = _safe_float(info.get("beta"))
+    if beta is not None:
+        connection.execute("UPDATE securities SET beta=? WHERE ticker=?", (beta, ticker))
+
+    shares_outstanding = _safe_float(info.get("sharesOutstanding"))
+    if shares_outstanding:
+        connection.execute(
+            "UPDATE securities SET shares_outstanding=? WHERE ticker=?",
+            (shares_outstanding, ticker),
+        )
+
+    dividend_rate = _safe_float(info.get("dividendRate"))
+    if dividend_rate is not None:
+        connection.execute(
+            "UPDATE securities SET dividend_rate=? WHERE ticker=?",
+            (dividend_rate, ticker),
+        )
+
+    first_trade_ms = info.get("firstTradeDateMilliseconds")
+    if first_trade_ms:
+        listed_date = _parse_earnings_date(first_trade_ms / 1000)
+        if listed_date:
+            connection.execute(
+                "UPDATE securities SET listed_date=? WHERE ticker=?",
+                (listed_date, ticker),
+            )
 
     # earningsTimestamp is unreliable (often the *last* reported date, not
     # the next one — verified live against yfinance 2026-08-25).
