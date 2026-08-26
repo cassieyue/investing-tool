@@ -215,25 +215,29 @@ def test_refresh_throttles_between_tickers(tmp_db):
     mock_time.sleep.assert_called_with(0.25)
 
 
+def _days_ago(n: int) -> str:
+    from datetime import date, timedelta
+    return (date.today() - timedelta(days=n)).isoformat() + "T00:00:00Z"
+
+
 def test_get_unclassified_headlines_returns_oldest_first_and_respects_limit(tmp_db):
     import data.news_ingestion as mod
     _seed_security(tmp_db, "AAPL")
     connection.execute(
         """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
-           VALUES ('AAPL', 's2', 'Newer story', '2026-08-24T00:00:00Z', '2026-08-24')""",
-        db_path=tmp_db,
+           VALUES ('AAPL', 's2', 'Newer story', ?, '2026-08-24')""",
+        (_days_ago(1),), db_path=tmp_db,
     )
     connection.execute(
         """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
-           VALUES ('AAPL', 's1', 'Older story', '2026-08-20T00:00:00Z', '2026-08-24')""",
-        db_path=tmp_db,
+           VALUES ('AAPL', 's1', 'Older story', ?, '2026-08-24')""",
+        (_days_ago(3),), db_path=tmp_db,
     )
     connection.execute(
         """INSERT INTO news_headlines
            (ticker, story_id, headline, published_at, fetched_at, sentiment, relevance, classified_at)
-           VALUES ('AAPL', 's0', 'Already classified', '2026-08-19T00:00:00Z', '2026-08-24',
-                   'positive', 0.9, '2026-08-24')""",
-        db_path=tmp_db,
+           VALUES ('AAPL', 's0', 'Already classified', ?, '2026-08-24', 'positive', 0.9, '2026-08-24')""",
+        (_days_ago(4),), db_path=tmp_db,
     )
 
     result = mod.get_unclassified_headlines(limit=1)
@@ -241,6 +245,47 @@ def test_get_unclassified_headlines_returns_oldest_first_and_respects_limit(tmp_
     assert len(result) == 1
     assert result[0]["story_id"] == "s1"
     assert result[0]["headline"] == "Older story"
+
+
+def test_get_unclassified_headlines_excludes_stories_older_than_max_age_days(tmp_db):
+    """
+    Oldest-first ordering means an unbounded query would let a classification
+    backlog permanently block fresh news behind stale rows. A story older
+    than max_age_days must not appear at all, regardless of limit.
+    """
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 'stale', 'Eight days old', ?, '2026-08-24')""",
+        (_days_ago(8),), db_path=tmp_db,
+    )
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 'fresh', 'Six days old', ?, '2026-08-24')""",
+        (_days_ago(6),), db_path=tmp_db,
+    )
+
+    result = mod.get_unclassified_headlines(limit=50)
+
+    story_ids = [r["story_id"] for r in result]
+    assert "fresh" in story_ids
+    assert "stale" not in story_ids
+
+
+def test_get_unclassified_headlines_max_age_days_is_configurable(tmp_db):
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 's1', 'Thirty days old', ?, '2026-08-24')""",
+        (_days_ago(30),), db_path=tmp_db,
+    )
+
+    assert mod.get_unclassified_headlines(max_age_days=7) == []
+    result = mod.get_unclassified_headlines(max_age_days=60)
+    assert len(result) == 1
+    assert result[0]["story_id"] == "s1"
 
 
 def test_record_classification_writes_sentiment_relevance_and_timestamp(tmp_db):

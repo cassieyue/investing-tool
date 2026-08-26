@@ -6,7 +6,7 @@ interactively (e.g. by a Claude Code session on request), never from a job.
 """
 import logging
 import time
-from datetime import date
+from datetime import date, timedelta
 
 import yfinance as yf
 
@@ -81,19 +81,29 @@ def refresh(tickers: list[str], throttle_secs: float = _THROTTLE_SECS) -> dict:
     return {"inserted": inserted, "skipped": skipped, "failed": failed}
 
 
-def get_unclassified_headlines(limit: int = 50) -> list[dict]:
+_DEFAULT_MAX_AGE_DAYS = 7
+
+
+def get_unclassified_headlines(limit: int = 50, max_age_days: int = _DEFAULT_MAX_AGE_DAYS) -> list[dict]:
     """
-    Return up to `limit` rows where sentiment IS NULL, oldest published_at
-    first. For interactive use: read these, classify each, then call
+    Return up to `limit` rows where sentiment IS NULL and published within
+    the last max_age_days, oldest published_at first. Scoped to recent
+    headlines so a classification backlog can't permanently block fresh
+    news behind stale rows that are no longer worth acting on — since this
+    is oldest-first, an unbounded query would let old unclassified rows
+    pile up at the front forever if classification ever falls behind
+    ingestion. Older rows simply age out of this queue; they aren't deleted.
+    For interactive use: read these, classify each, then call
     record_classification() per row.
     """
+    cutoff = (date.today() - timedelta(days=max_age_days)).isoformat()
     rows = connection.fetchall(
         """SELECT ticker, story_id, headline, summary, source, url, published_at
            FROM news_headlines
-           WHERE sentiment IS NULL
+           WHERE sentiment IS NULL AND published_at >= ?
            ORDER BY published_at ASC
            LIMIT ?""",
-        (limit,),
+        (cutoff, limit),
     )
     return [dict(row) for row in rows]
 
