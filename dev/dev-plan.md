@@ -114,10 +114,10 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 0.6.1 | ⬜ Add `news_headlines` table to `db/schema.sql` | S | `db/schema.sql` | Per §24.1. `PRIMARY KEY (ticker, story_id)` — a story can span multiple tickers |
-| 0.6.2 | ⬜ Write `data/news_ingestion.py` — `refresh()`, `get_unclassified_headlines()`, `record_classification()` | M | `data/news_ingestion.py` | Per §24.2. `refresh()` uses `yf.Ticker(ticker).news`; `INSERT OR IGNORE` on the PK makes it idempotent, no staleness gate needed |
-| 0.6.3 | ⬜ Unit tests: refresh() upsert/dedup behavior, get_unclassified_headlines() ordering, record_classification() validation | M | `tests/unit/test_news_ingestion.py` | Mock `yf.Ticker(ticker).news`, no network access, matches existing ingestion-module test patterns |
-| 0.6.4 | ⬜ Wire `news_ingestion.refresh(equity_tickers)` into `jobs/nightly.py` | S | `jobs/nightly.py` | Per §24.3. Reuses the `equity_tickers` (`sp500`) variable already fetched in step 1 — no new query |
+| 0.6.1 | ✅ Add `news_headlines` table to `db/schema.sql` | S | `db/schema.sql` | Per §24.1. Schema added with PRIMARY KEY (ticker, story_id) — a story can span multiple tickers |
+| 0.6.2 | ✅ Write `data/news_ingestion.py` — `refresh()`, `get_unclassified_headlines()`, `record_classification()` | M | `data/news_ingestion.py` | Per §24.2. Implemented with yfinance API; INSERT OR IGNORE makes refresh() idempotent; tested live |
+| 0.6.3 | ✅ Unit tests: refresh() upsert/dedup behavior, get_unclassified_headlines() ordering, record_classification() validation | M | `tests/unit/test_news_ingestion.py` | Done 2026-08-25 — 7 unit tests passing (mocked yf.Ticker.news, no network access) |
+| 0.6.4 | ✅ Wire `news_ingestion.refresh(equity_tickers)` into `jobs/nightly.py` | S | `jobs/nightly.py` | Per §24.3. Wired into nightly.py loop; reuses sp500 equity_tickers already fetched; tested |
 | 0.6.5 | ⬜ One-time live run: confirm `jobs/nightly.py`'s next scheduled run populates `news_headlines` for sp500 | — | live DB | Verification, not a build task — confirm via `job_log` and a row count check, no manual trigger needed given the nightly schedule |
 
 ### Explicitly out of scope for Phase 0.6
