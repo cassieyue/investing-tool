@@ -1725,8 +1725,10 @@ optimization — the theory-grounded half of the two-fund separation theorem
 (ADR-28). The risky portfolio's composition is the same for every investor;
 only portfolio/allocation_rules.py's risky/risk-free split varies by risk
 tolerance/horizon.
-Long-only, weights sum to 1, each position capped at max_weight (default
-0.35) to guard against covariance-estimation noise (ADR-29).
+Long-only, weights sum to 1. No default per-position cap — max_weight
+defaults to 1.0, so the optimizer's output stands unconstrained ("let the
+math decide" — ADR-29). A cap can still be applied by passing a smaller
+max_weight explicitly.
 """
 import logging
 from datetime import date
@@ -1749,7 +1751,7 @@ def _negative_sharpe(weights, mean_returns, cov_matrix, risk_free_rate) -> float
 
 def compute_optimal_risky_portfolio(
     candidate_tickers: list[str], as_of_date: str = None,
-    lookback_days: int = TRADING_DAYS_PER_YEAR, max_weight: float = 0.35,
+    lookback_days: int = TRADING_DAYS_PER_YEAR, max_weight: float = 1.0,
 ) -> dict | None:
     """
     Returns {weights: {ticker: fraction}, expected_return, volatility, sharpe,
@@ -1757,7 +1759,9 @@ def compute_optimal_risky_portfolio(
     or None if fewer than 2 candidates individually have >= MIN_TRADING_DAYS
     of price history, their aligned common window is too short, or the
     optimizer fails to converge (including the infeasible case where
-    max_weight * valid_candidate_count < 1.0).
+    max_weight * valid_candidate_count < 1.0 — only reachable if a caller
+    passes a smaller max_weight explicitly, since the 1.0 default is never
+    infeasible).
     """
     as_of = as_of_date or date.today().isoformat()
 
@@ -1819,7 +1823,7 @@ def compute_optimal_risky_portfolio(
     }
 ```
 
-Note the two-stage filtering (individual history check, then alignment) — filtering only after alignment would let a single candidate with zero price history (an all-`NaN` column) cause `dropna()` to drop every row of the combined frame, silently disqualifying every *other* candidate too. `max_weight` infeasibility (e.g. 2 candidates capped at 0.35 each can't sum to 1.0) is not special-cased — `scipy.optimize` simply fails to converge, which the existing `if not result.success` branch already handles by returning `None`.
+Note the two-stage filtering (individual history check, then alignment) — filtering only after alignment would let a single candidate with zero price history (an all-`NaN` column) cause `dropna()` to drop every row of the combined frame, silently disqualifying every *other* candidate too. `max_weight` infeasibility (only reachable when a caller passes a cap smaller than `1 / valid_candidate_count`, since the 1.0 default is never infeasible) is not special-cased — `scipy.optimize` simply fails to converge, which the existing `if not result.success` branch already handles by returning `None`.
 
 ### 26.7 `portfolio/recommend.py` — NEW orchestrator module
 
@@ -1848,7 +1852,7 @@ def recommend_portfolio(
     horizon_years: int,
     candidate_tickers: list[str] = None,
     as_of_date: str = None,
-    max_weight: float = 0.35,
+    max_weight: float = 1.0,
 ) -> dict:
     """
     Returns:
@@ -1906,7 +1910,7 @@ To commit a recommendation: `position_sizing.build_allocation(allocation_name, {
 | A ticker's price is flat for the whole window (zero variance) | `variance`/`downside_dev` is 0 or `pd.notna(corr)` is False | `beta`/`sortino`/that correlation entry is `None`, not a divide-by-zero exception |
 | No risk-free rate available (`fred_data` empty/never refreshed) | `fred_ingestion.get_risk_free_rate()` returns `None` | `risk_metrics.py`/`optimizer.py` fall back to `0.0` with a logged warning — never raise |
 | Fewer than 2 optimizer candidates have sufficient individual price history | `len(price_frames) < 2` before alignment | `compute_optimal_risky_portfolio()` returns `None`; `recommend_portfolio()` falls back to 100% risk-free |
-| `max_weight × valid_candidate_count < 1.0` (infeasible cap) | `scipy.optimize` fails to converge | `result.success` is `False` → `None`, same fallback as above — not a crash |
+| `max_weight × valid_candidate_count < 1.0` (infeasible cap — only reachable if a caller explicitly passes a `max_weight` smaller than the 1.0 default) | `scipy.optimize` fails to converge | `result.success` is `False` → `None`, same fallback as above — not a crash |
 | `allocation_name` passed to `check_concentration()` has no open positions | Empty query result | Returns `{}` |
 
 ### 26.9 Testing strategy
@@ -1927,7 +1931,8 @@ New file `tests/unit/test_optimizer.py`:
 - Two candidates with a known analytical solution (e.g. two uncorrelated assets with known returns/volatilities — the max-Sharpe weights are solvable by hand for 2 assets) — assert the optimizer converges to the hand-calculated weights within a small tolerance
 - Fewer than 2 candidates with sufficient history → `None`
 - A candidate with zero price history mixed in with 2+ good candidates → the good candidates are still optimized over correctly (regression test for the two-stage-filtering fix in §26.6)
-- Infeasible `max_weight` (e.g. 2 candidates, `max_weight=0.3`) → `None`, not an exception
+- Infeasible caller-supplied `max_weight` (e.g. 2 candidates with `max_weight=0.3`, below the always-feasible 1.0 default) → `None`, not an exception
+- Default `max_weight=1.0` on a candidate set with a clear best-Sharpe single asset → the optimizer is allowed to concentrate into it (e.g. weight ≈ 1.0 for that asset, ≈0 for the rest) — assert this is *not* artificially capped, since ADR-29 intentionally leaves concentration unconstrained by default
 
 New file `tests/unit/test_recommend.py`:
 - `recommend_portfolio()` composes `allocation_rules` + `optimizer` correctly — mock both, assert `risky_capital`/`risk_free_capital`/`positions` math
