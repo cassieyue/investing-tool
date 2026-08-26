@@ -58,6 +58,21 @@ def get_yield_curve(as_of_date: str) -> float | None:
     return round(long_rate - short_rate, 4)
 
 
+def get_risk_free_rate(as_of_date: str = None) -> float | None:
+    """
+    Annualized short-term risk-free rate (decimal, e.g. 0.0425 = 4.25%) as
+    of as_of_date (today if not given), for use in Sharpe/Sortino ratios and
+    mean-variance optimization. Sourced from the same short-maturity series
+    get_yield_curve() already uses for its "short" leg — ^IRX (13-week
+    T-bill) via yfinance, or FRED's DGS2 if FRED_API_KEY is set. Returns
+    None if no data is available on or before as_of_date.
+    """
+    as_of = as_of_date or date.today().isoformat()
+    series_short = _FRED_2YR if config.FRED_API_KEY else _YF_3MO
+    pct = _latest_value(series_short, as_of)
+    return round(pct / 100, 4) if pct is not None else None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # yfinance path (default)
 # ─────────────────────────────────────────────────────────────────────────────
