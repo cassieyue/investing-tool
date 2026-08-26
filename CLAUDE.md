@@ -39,11 +39,11 @@ All skills save their outputs to these paths. Do not change the paths — skills
 | `/usability-test` | `design/usability-test.md` | Not started | — |
 | `/design-handoff` | `design/design-handoff.md` | Not started | — |
 | `/dev` | *(orchestrator — see below)* | — | — |
-| `/arch-design` | `dev/arch-design.md` | Done (v1.4, incl. Phase 0.6 addendum) | 2026-08-25 |
-| `/tech-spec` | `dev/tech-spec.md` | Done (v1.3, incl. Phase 0.6 addendum) | 2026-08-25 |
+| `/arch-design` | `dev/arch-design.md` | Done (v1.4, incl. Phase 0.7 + Decision Support addenda) | 2026-08-26 |
+| `/tech-spec` | `dev/tech-spec.md` | Done (v1.3, incl. Phase 0.7 + Decision Support addenda) | 2026-08-26 |
 | `/api-spec` | `dev/api-spec.md` | Not started | — |
 | `/prompt-spec` | `dev/prompt-spec.md` | Not started | — |
-| `/dev-plan` | `dev/dev-plan.md` | Done (v1.4, incl. Phase 0.6 addendum) | 2026-08-25 |
+| `/dev-plan` | `dev/dev-plan.md` | Done (v1.4, incl. Phase 0.7 + Decision Support addenda) | 2026-08-26 |
 | `/test-plan` | `dev/test-plan.md` | Not started | — |
 | `/deployment` | `dev/deployment.md` | Not started | — |
 | `/code-review` | `dev/code-review.md` | Not started | — |
@@ -69,8 +69,8 @@ All skills save their outputs to these paths. Do not change the paths — skills
 | HTML mockup | Not started | — |
 | Design review | Not started | — |
 | Design handoff | Not started | — |
-| Tech spec | Done (incl. Phase 0.6 addendum) | 2026-08-25 |
-| Dev plan | Done (incl. Phase 0.6 addendum) | 2026-08-25 |
+| Tech spec | Done (incl. Phase 0.7 + Decision Support addenda) | 2026-08-26 |
+| Dev plan | Done (incl. Phase 0.7 + Decision Support addenda) | 2026-08-26 |
 | QA test plan | Not started | — |
 | Security review | Not started | — |
 | Deployment guide | Not started | — |

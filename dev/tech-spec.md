@@ -1457,3 +1457,488 @@ Reuses `_FUNDAMENTALS_BUDGET` — no new budget constant needed.
 ### 25.8 Dependencies
 
 None new — `yfinance` is already a dependency.
+
+## 26. Decision Support Addendum (2026-08-26) — Portfolio Recommendation via Modern Portfolio Theory
+
+Scoped per `dev/arch-design.md` §15 (ADR-24 through ADR-31). §1–25 above are unchanged. No schema changes in this addendum. Expanded from the original §26 (single-stock risk/sizing) into a full questionnaire-driven recommendation — `portfolio/risk_metrics.py` below now uses the real risk-free rate, and four new modules (`fred_ingestion.get_risk_free_rate()`, `jobs/nightly.py`'s new step, `optimizer.py`, `allocation_rules.py`, `recommend.py`) are added.
+
+### 26.1 `portfolio/position_sizing.py` — adopt as-is
+
+Already exists (untracked) with `build_allocation()`, `check_positions()`, `close_position()`, and a passing 11-test suite in `tests/unit/test_position_sizing.py`. Verified live 2026-08-26 against the current `db/schema.sql`'s `portfolio_positions` table — no code changes required. Adoption is a `git add` + commit, not a build task.
+
+### 26.2 `data/fred_ingestion.py` — `get_risk_free_rate()` extension
+
+Add to the existing module (after `get_yield_curve()`):
+
+```python
+def get_risk_free_rate(as_of_date: str = None) -> float | None:
+    """
+    Annualized short-term risk-free rate (decimal, e.g. 0.0425 = 4.25%) as
+    of as_of_date (today if not given), for use in Sharpe/Sortino ratios and
+    mean-variance optimization. Sourced from the same short-maturity series
+    get_yield_curve() already uses for its "short" leg — ^IRX (13-week
+    T-bill) via yfinance, or FRED's DGS2 if FRED_API_KEY is set. Returns
+    None if no data is available on or before as_of_date.
+    """
+    as_of = as_of_date or date.today().isoformat()
+    series_short = _FRED_2YR if config.FRED_API_KEY else _YF_3MO
+    pct = _latest_value(series_short, as_of)
+    return round(pct / 100, 4) if pct is not None else None
+```
+
+Reuses `_latest_value()` (already defined in this file) unchanged. `fred_data` stores yields as percentages (e.g. `4.25`), per the existing `_fetch_yfinance()` comment — this function is the one place that conversion to decimal happens for risk-free-rate consumers.
+
+### 26.3 `jobs/nightly.py` — new step: yield curve / risk-free rate refresh
+
+`fred_ingestion` is currently called only once, from `setup.py`'s one-time bulk load — never from a recurring job (confirmed via `grep -rn fred_ingestion jobs/ setup.py`, 2026-08-26). `fred_data` has been stale ever since. Add a new step, independent of the ticker-budget rotation (place anywhere convenient — after the price update step is a reasonable spot):
+
+```python
+        # Yield curve / risk-free rate refresh — cheap, independent of the
+        # ticker rotation; feeds signals/macro_regime.py's factors and
+        # portfolio/risk_metrics.py + portfolio/optimizer.py's risk-free rate
+        try:
+            from data import fred_ingestion
+            fred_result = fred_ingestion.fetch_latest()
+            logger.info("Yield curve: %s", fred_result)
+        except Exception as exc:
+            job_status = "partial"
+            logger.exception("fred_ingestion.fetch_latest failed: %s", exc)
+```
+
+Update the import line to include `fred_ingestion` alongside the existing `data` imports.
+
+### 26.4 `portfolio/risk_metrics.py` — NEW module
+
+```python
+"""
+Statistical risk/return metrics — volatility, max drawdown, beta vs SPY,
+Sharpe, Sortino, and pairwise price correlation — computed entirely from
+prices already in the database, using the actual current risk-free rate
+(data/fred_ingestion.py). No new API calls, no fundamental data.
+Read-only: never writes to any table.
+Minimum history: MIN_TRADING_DAYS. Below that, returns None rather than a
+number computed on too little data (see ADR-27).
+price_series()/MIN_TRADING_DAYS/TRADING_DAYS_PER_YEAR are public — shared
+with portfolio/optimizer.py, which needs the same price-fetching logic.
+"""
+import logging
+from datetime import date
+
+import numpy as np
+import pandas as pd
+
+from data import fred_ingestion
+from db import connection
+
+logger = logging.getLogger(__name__)
+
+MIN_TRADING_DAYS = 60
+TRADING_DAYS_PER_YEAR = 252
+_BENCHMARK_TICKER = "SPY"
+
+
+def price_series(ticker: str, as_of_date: str = None, lookback_days: int = TRADING_DAYS_PER_YEAR) -> pd.Series:
+    """
+    adj_close, oldest-first, up to lookback_days rows on/before as_of_date
+    (today if not given). Index is the date string.
+    """
+    cutoff = as_of_date or date.today().isoformat()
+    rows = connection.fetchall(
+        """SELECT date, adj_close FROM prices
+           WHERE ticker=? AND date<=?
+           ORDER BY date DESC LIMIT ?""",
+        (ticker, cutoff, lookback_days),
+    )
+    if not rows:
+        return pd.Series(dtype=float)
+    rows = list(reversed(rows))  # oldest first
+    return pd.Series([r["adj_close"] for r in rows], index=[r["date"] for r in rows])
+
+
+def _max_drawdown(prices: pd.Series) -> float:
+    """Largest peak-to-trough decline over the series, as a negative fraction (e.g. -0.35 = -35%)."""
+    running_max = prices.cummax()
+    drawdown = (prices - running_max) / running_max
+    return float(drawdown.min())
+
+
+def _beta_vs_benchmark(ticker: str, as_of_date: str = None, lookback_days: int = TRADING_DAYS_PER_YEAR) -> float | None:
+    """beta = cov(ticker_returns, benchmark_returns) / var(benchmark_returns), aligned by date."""
+    if ticker == _BENCHMARK_TICKER:
+        return 1.0
+    ticker_prices = price_series(ticker, as_of_date, lookback_days)
+    bench_prices = price_series(_BENCHMARK_TICKER, as_of_date, lookback_days)
+    aligned = pd.DataFrame({"t": ticker_prices, "b": bench_prices}).dropna()
+    if len(aligned) < MIN_TRADING_DAYS:
+        return None
+    t_returns = aligned["t"].pct_change().dropna()
+    b_returns = aligned["b"].pct_change().dropna()
+    variance = b_returns.var()
+    if not variance:
+        return None
+    return round(float(t_returns.cov(b_returns) / variance), 4)
+
+
+def _risk_free_rate(as_of_date: str = None) -> float:
+    """Real rate if available (ADR-30); else 0.0 with a logged warning — never raises."""
+    rate = fred_ingestion.get_risk_free_rate(as_of_date)
+    if rate is None:
+        logger.warning("No risk-free rate available as of %s — falling back to 0.0", as_of_date or date.today().isoformat())
+        return 0.0
+    return rate
+
+
+def compute_risk_profile(ticker: str, as_of_date: str = None, lookback_days: int = TRADING_DAYS_PER_YEAR) -> dict | None:
+    """
+    Returns None if fewer than MIN_TRADING_DAYS rows of price history exist
+    as of as_of_date. Otherwise:
+    {volatility, max_drawdown, beta, sharpe, sortino, risk_free_rate_used, trading_days_used}.
+    beta/sharpe/sortino individually fall back to None (not the whole
+    result) if their own inputs are insufficient (e.g. SPY itself has a gap,
+    or there's no downside-return data to compute a downside deviation).
+    """
+    prices = price_series(ticker, as_of_date, lookback_days)
+    if len(prices) < MIN_TRADING_DAYS:
+        return None
+
+    returns = prices.pct_change().dropna()
+    volatility = float(returns.std() * np.sqrt(TRADING_DAYS_PER_YEAR))
+    mean_annual_return = float(returns.mean() * TRADING_DAYS_PER_YEAR)
+    rf = _risk_free_rate(as_of_date)
+
+    beta = _beta_vs_benchmark(ticker, as_of_date, lookback_days)
+    sharpe = round((mean_annual_return - rf) / volatility, 4) if volatility else None
+
+    downside = returns[returns < 0]
+    downside_dev = float(downside.std() * np.sqrt(TRADING_DAYS_PER_YEAR)) if len(downside) >= 2 else None
+    sortino = round((mean_annual_return - rf) / downside_dev, 4) if downside_dev else None
+
+    return {
+        "volatility": round(volatility, 4),
+        "max_drawdown": round(_max_drawdown(prices), 4),
+        "beta": beta,
+        "sharpe": sharpe,
+        "sortino": sortino,
+        "risk_free_rate_used": round(rf, 4),
+        "trading_days_used": len(prices),
+    }
+
+
+def compute_correlation(ticker: str, other_tickers: list[str], as_of_date: str = None,
+                         lookback_days: int = TRADING_DAYS_PER_YEAR) -> dict:
+    """
+    Pearson correlation of daily returns between ticker and each of
+    other_tickers, over the same trailing window. Returns {other_ticker: float|None}.
+    None per ticker if the aligned series has <MIN_TRADING_DAYS rows or
+    either side has zero variance (a flat/non-trading price).
+    """
+    ticker_prices = price_series(ticker, as_of_date, lookback_days)
+    result = {}
+    for other in other_tickers:
+        other_prices = price_series(other, as_of_date, lookback_days)
+        aligned = pd.DataFrame({"a": ticker_prices, "b": other_prices}).dropna()
+        if len(aligned) < MIN_TRADING_DAYS:
+            result[other] = None
+            continue
+        a_returns = aligned["a"].pct_change().dropna()
+        b_returns = aligned["b"].pct_change().dropna()
+        corr = a_returns.corr(b_returns)
+        result[other] = round(float(corr), 4) if pd.notna(corr) else None
+    return result
+
+
+def check_concentration(ticker: str, allocation_name: str, as_of_date: str = None,
+                         lookback_days: int = TRADING_DAYS_PER_YEAR) -> dict:
+    """
+    Convenience wrapper: correlation of ticker against every OPEN position in
+    allocation_name. Returns {} if the allocation has no open positions
+    (or only holds ticker itself).
+    """
+    rows = connection.fetchall(
+        "SELECT ticker FROM portfolio_positions WHERE allocation_name=? AND status='open'",
+        (allocation_name,),
+    )
+    held_tickers = [r["ticker"] for r in rows if r["ticker"] != ticker]
+    if not held_tickers:
+        return {}
+    return compute_correlation(ticker, held_tickers, as_of_date, lookback_days)
+```
+
+`check_concentration()` is the direct implementation of PRD US-005's acceptance criteria. `price_series()` mirrors `position_sizing.py`'s `_latest_price()` helper's "at or before as_of_date" semantics, and is public (no leading underscore) specifically so `portfolio/optimizer.py` (§26.6) can import it rather than duplicating it.
+
+### 26.5 `portfolio/allocation_rules.py` — NEW module
+
+```python
+"""
+Rules-based mapping from an investor's risk tolerance and time horizon to
+the fraction of capital allocated to the optimal risky portfolio vs. the
+risk-free asset (cash / T-bills, not purchased by this tool) — the
+investor-specific half of the two-fund separation theorem (ADR-28). The
+risky portfolio itself (same for every investor) is computed by
+portfolio/optimizer.py, not here.
+"""
+
+_VALID_RISK_TOLERANCES = ("conservative", "moderate", "aggressive")
+
+# risk_tolerance -> base risky fraction; adjusted by horizon below
+_BASE_RISKY_FRACTION = {
+    "conservative": 0.30,
+    "moderate": 0.60,
+    "aggressive": 0.90,
+}
+
+
+def _horizon_adjustment(horizon_years: int) -> float:
+    """Longer horizon tolerates more risky-asset exposure; a short horizon
+    pulls toward safety regardless of stated risk tolerance."""
+    if horizon_years >= 15:
+        return 0.10
+    if horizon_years >= 7:
+        return 0.0
+    if horizon_years >= 3:
+        return -0.10
+    return -0.20
+
+
+def recommend_split(risk_tolerance: str, horizon_years: int) -> float:
+    """
+    Returns the fraction (0.0-1.0) of capital to allocate to the optimal
+    risky portfolio; the remainder goes to the risk-free asset. Clamped to
+    [0.05, 0.95] so no investor profile results in an all-or-nothing split.
+    Raises ValueError for an invalid risk_tolerance.
+    """
+    if risk_tolerance not in _VALID_RISK_TOLERANCES:
+        raise ValueError(f"Invalid risk_tolerance {risk_tolerance!r} — must be one of {_VALID_RISK_TOLERANCES}")
+    base = _BASE_RISKY_FRACTION[risk_tolerance]
+    adjusted = base + _horizon_adjustment(horizon_years)
+    return round(min(max(adjusted, 0.05), 0.95), 2)
+```
+
+Deliberately a plain in-code lookup table, not a config file — small enough (3 tolerances × 4 horizon bands) that a YAML file would be premature abstraction for v1. Every input/output pair is deterministic and directly testable.
+
+### 26.6 `portfolio/optimizer.py` — NEW module
+
+```python
+"""
+Optimal risky portfolio (max-Sharpe / tangency portfolio) via mean-variance
+optimization — the theory-grounded half of the two-fund separation theorem
+(ADR-28). The risky portfolio's composition is the same for every investor;
+only portfolio/allocation_rules.py's risky/risk-free split varies by risk
+tolerance/horizon.
+Long-only, weights sum to 1, each position capped at max_weight (default
+0.35) to guard against covariance-estimation noise (ADR-29).
+"""
+import logging
+from datetime import date
+
+import numpy as np
+import pandas as pd
+from scipy.optimize import minimize
+
+from data import fred_ingestion
+from portfolio.risk_metrics import price_series, MIN_TRADING_DAYS, TRADING_DAYS_PER_YEAR
+
+logger = logging.getLogger(__name__)
+
+
+def _negative_sharpe(weights, mean_returns, cov_matrix, risk_free_rate) -> float:
+    port_return = float(np.dot(weights, mean_returns))
+    port_vol = float(np.sqrt(weights @ cov_matrix @ weights))
+    return -(port_return - risk_free_rate) / port_vol if port_vol else 0.0
+
+
+def compute_optimal_risky_portfolio(
+    candidate_tickers: list[str], as_of_date: str = None,
+    lookback_days: int = TRADING_DAYS_PER_YEAR, max_weight: float = 0.35,
+) -> dict | None:
+    """
+    Returns {weights: {ticker: fraction}, expected_return, volatility, sharpe,
+    risk_free_rate_used} for the max-Sharpe portfolio over candidate_tickers,
+    or None if fewer than 2 candidates individually have >= MIN_TRADING_DAYS
+    of price history, their aligned common window is too short, or the
+    optimizer fails to converge (including the infeasible case where
+    max_weight * valid_candidate_count < 1.0).
+    """
+    as_of = as_of_date or date.today().isoformat()
+
+    # Filter by individual history FIRST — aligning before filtering would
+    # let one empty-history ticker's all-NaN column wipe out every row via
+    # dropna(), even for candidates with perfectly good history.
+    price_frames = {}
+    for t in candidate_tickers:
+        s = price_series(t, as_of, lookback_days)
+        if len(s) >= MIN_TRADING_DAYS:
+            price_frames[t] = s
+    if len(price_frames) < 2:
+        logger.info("compute_optimal_risky_portfolio: fewer than 2 candidates with sufficient history")
+        return None
+
+    aligned = pd.DataFrame(price_frames).dropna()
+    valid_tickers = list(aligned.columns)
+    if len(aligned) < MIN_TRADING_DAYS or len(valid_tickers) < 2:
+        logger.info(
+            "compute_optimal_risky_portfolio: insufficient aligned history (%d days, %d candidates)",
+            len(aligned), len(valid_tickers),
+        )
+        return None
+
+    returns = aligned[valid_tickers].pct_change().dropna()
+    mean_returns = returns.mean() * TRADING_DAYS_PER_YEAR
+    cov_matrix = returns.cov() * TRADING_DAYS_PER_YEAR
+
+    rate = fred_ingestion.get_risk_free_rate(as_of)
+    if rate is None:
+        logger.warning("No risk-free rate available as of %s — falling back to 0.0", as_of)
+        rate = 0.0
+
+    n = len(valid_tickers)
+    initial_guess = np.repeat(1.0 / n, n)
+    bounds = [(0.0, max_weight) for _ in range(n)]
+    constraints = [{"type": "eq", "fun": lambda w: np.sum(w) - 1.0}]
+
+    result = minimize(
+        _negative_sharpe, initial_guess,
+        args=(mean_returns.values, cov_matrix.values, rate),
+        method="SLSQP", bounds=bounds, constraints=constraints,
+    )
+    if not result.success:
+        logger.warning("Optimizer did not converge for %s: %s", valid_tickers, result.message)
+        return None
+
+    weights = {t: round(float(w), 4) for t, w in zip(valid_tickers, result.x) if w > 0.0001}
+    port_return = float(np.dot(result.x, mean_returns.values))
+    port_vol = float(np.sqrt(result.x @ cov_matrix.values @ result.x))
+    sharpe = round((port_return - rate) / port_vol, 4) if port_vol else None
+
+    return {
+        "weights": weights,
+        "expected_return": round(port_return, 4),
+        "volatility": round(port_vol, 4),
+        "sharpe": sharpe,
+        "risk_free_rate_used": round(rate, 4),
+    }
+```
+
+Note the two-stage filtering (individual history check, then alignment) — filtering only after alignment would let a single candidate with zero price history (an all-`NaN` column) cause `dropna()` to drop every row of the combined frame, silently disqualifying every *other* candidate too. `max_weight` infeasibility (e.g. 2 candidates capped at 0.35 each can't sum to 1.0) is not special-cased — `scipy.optimize` simply fails to converge, which the existing `if not result.success` branch already handles by returning `None`.
+
+### 26.7 `portfolio/recommend.py` — NEW orchestrator module
+
+```python
+"""
+Top-level entry point for a full portfolio recommendation: given capital,
+risk tolerance, and time horizon, computes the risky/risk-free split
+(allocation_rules.py) and the optimal risky portfolio (optimizer.py), then
+turns the resulting weights into per-security dollar amounts.
+Read-only / compute-only — to actually commit this recommendation as open
+positions, pass the returned weights and risky_capital to
+position_sizing.build_allocation() explicitly, a separate, deliberate step
+(ADR-26). This module never writes to portfolio_positions.
+"""
+from datetime import date
+
+import config
+from portfolio import allocation_rules, optimizer
+
+_DEFAULT_CANDIDATES = list(config.SECTOR_ETFS.values())  # 11 sector ETFs (ADR-29)
+
+
+def recommend_portfolio(
+    capital: float,
+    risk_tolerance: str,
+    horizon_years: int,
+    candidate_tickers: list[str] = None,
+    as_of_date: str = None,
+    max_weight: float = 0.35,
+) -> dict:
+    """
+    Returns:
+    {
+        risky_fraction, risk_free_fraction,
+        risky_capital, risk_free_capital,
+        risky_portfolio: {weights, expected_return, volatility, sharpe, risk_free_rate_used} | None,
+        positions: [{ticker, weight, dollar_amount}, ...],
+    }
+    risky_portfolio is None if the optimizer couldn't find a valid solution
+    (see optimizer.compute_optimal_risky_portfolio) — in that case positions
+    is [] and the full capital amount is reported as risk_free_capital.
+    """
+    as_of = as_of_date or date.today().isoformat()
+    candidates = candidate_tickers or _DEFAULT_CANDIDATES
+
+    risky_fraction = allocation_rules.recommend_split(risk_tolerance, horizon_years)
+    risky_capital = round(capital * risky_fraction, 2)
+    risk_free_capital = round(capital - risky_capital, 2)
+
+    risky_portfolio = optimizer.compute_optimal_risky_portfolio(
+        candidates, as_of_date=as_of, max_weight=max_weight,
+    )
+
+    positions = []
+    if risky_portfolio:
+        for ticker, weight in risky_portfolio["weights"].items():
+            positions.append({
+                "ticker": ticker,
+                "weight": weight,
+                "dollar_amount": round(risky_capital * weight, 2),
+            })
+    else:
+        risky_capital = 0.0
+        risk_free_capital = capital
+
+    return {
+        "risky_fraction": risky_fraction,
+        "risk_free_fraction": round(1 - risky_fraction, 2),
+        "risky_capital": risky_capital,
+        "risk_free_capital": risk_free_capital,
+        "risky_portfolio": risky_portfolio,
+        "positions": positions,
+    }
+```
+
+To commit a recommendation: `position_sizing.build_allocation(allocation_name, {p["ticker"]: p["weight"] for p in result["positions"]}, result["risky_capital"], as_of_date)` — `build_allocation()`'s weight-sums-to-~1.0 validation passes automatically since the optimizer's weights already sum to ~1.0 by construction.
+
+### 26.8 Error handling & edge cases
+
+| Scenario | Detection | Response |
+|----------|-----------|----------|
+| Ticker has no price rows at all, or fewer than 60 in the lookback window | `price_series()` empty/short | `compute_risk_profile()` returns `None`; `compute_correlation()` returns `None` for that ticker; `optimizer` excludes the candidate before alignment |
+| Benchmark (SPY) itself has a gap in the aligned window | `_beta_vs_benchmark()`'s own `MIN_TRADING_DAYS` check | `beta` is `None` within an otherwise-populated `compute_risk_profile()` result |
+| A ticker's price is flat for the whole window (zero variance) | `variance`/`downside_dev` is 0 or `pd.notna(corr)` is False | `beta`/`sortino`/that correlation entry is `None`, not a divide-by-zero exception |
+| No risk-free rate available (`fred_data` empty/never refreshed) | `fred_ingestion.get_risk_free_rate()` returns `None` | `risk_metrics.py`/`optimizer.py` fall back to `0.0` with a logged warning — never raise |
+| Fewer than 2 optimizer candidates have sufficient individual price history | `len(price_frames) < 2` before alignment | `compute_optimal_risky_portfolio()` returns `None`; `recommend_portfolio()` falls back to 100% risk-free |
+| `max_weight × valid_candidate_count < 1.0` (infeasible cap) | `scipy.optimize` fails to converge | `result.success` is `False` → `None`, same fallback as above — not a crash |
+| `allocation_name` passed to `check_concentration()` has no open positions | Empty query result | Returns `{}` |
+
+### 26.9 Testing strategy
+
+New file `tests/unit/test_risk_metrics.py`, following the `tmp_db` + direct price-seeding pattern already used in `tests/unit/test_position_sizing.py`:
+- `compute_risk_profile()` on a synthetic price series with a known, hand-calculated volatility/max-drawdown — assert against the hand-calculated values, not a library
+- `compute_risk_profile()` returns `None` for a ticker with fewer than 60 price rows
+- Beta: a synthetic ticker series that's an exact 2x-leveraged copy of SPY's returns → beta ≈ 2.0
+- Sharpe/Sortino: verify the formula (including a non-zero risk-free rate, seeded via a fake `fred_data` row) against a hand-calculated small series
+- `compute_correlation()`/`check_concentration()`: as previously specified — perfectly/inversely correlated synthetic pairs, empty allocation → `{}`
+
+New file `tests/unit/test_allocation_rules.py`:
+- `recommend_split()` for each of the 3 risk tolerances × representative horizons, asserting the exact expected fraction from the lookup table
+- Invalid `risk_tolerance` raises `ValueError`
+- Clamping: an extreme combination (e.g. conservative + <3yr) doesn't go below 0.05
+
+New file `tests/unit/test_optimizer.py`:
+- Two candidates with a known analytical solution (e.g. two uncorrelated assets with known returns/volatilities — the max-Sharpe weights are solvable by hand for 2 assets) — assert the optimizer converges to the hand-calculated weights within a small tolerance
+- Fewer than 2 candidates with sufficient history → `None`
+- A candidate with zero price history mixed in with 2+ good candidates → the good candidates are still optimized over correctly (regression test for the two-stage-filtering fix in §26.6)
+- Infeasible `max_weight` (e.g. 2 candidates, `max_weight=0.3`) → `None`, not an exception
+
+New file `tests/unit/test_recommend.py`:
+- `recommend_portfolio()` composes `allocation_rules` + `optimizer` correctly — mock both, assert `risky_capital`/`risk_free_capital`/`positions` math
+- Optimizer returns `None` → `positions == []`, `risk_free_capital == capital`
+
+Extend `tests/unit/test_fred_ingestion.py` (new file, since none exists yet — `fred_ingestion.py` currently has no test coverage at all):
+- `get_risk_free_rate()` converts a seeded percentage value to the correct decimal
+- Returns `None` when no series data exists on or before `as_of_date`
+
+No integration test beyond a manual smoke test against live data (`recommend_portfolio(10000, "moderate", 10)`, `compute_risk_profile("AAPL")`) — `prices`/`portfolio_positions`/`fred_data` are all already covered by existing ingestion tests.
+
+### 26.10 Dependencies
+
+None new — `numpy`/`scipy` (including `scipy.optimize`) already installed as pandas/existing dependencies (verified 2026-08-26); no TA/quant/convex-optimization library added (ADR-25, ADR-29).
