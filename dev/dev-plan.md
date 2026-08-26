@@ -116,17 +116,18 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 |---|------|------|--------|-------|
 | 0.6.1 | ✅ Add `news_headlines` table to `db/schema.sql` | S | `db/schema.sql` | Per §24.1. Schema added with PRIMARY KEY (ticker, story_id) — a story can span multiple tickers |
 | 0.6.2 | ✅ Write `data/news_ingestion.py` — `refresh()`, `get_unclassified_headlines()`, `record_classification()` | M | `data/news_ingestion.py` | Per §24.2. Implemented with yfinance API; INSERT OR IGNORE makes refresh() idempotent; unit-tested with mocked yfinance (no live run yet — see 0.6.5) |
-| 0.6.3 | ✅ Unit tests: refresh() upsert/dedup behavior, get_unclassified_headlines() ordering, record_classification() validation | M | `tests/unit/test_news_ingestion.py` | Done 2026-08-25 — 7 unit tests passing (mocked yf.Ticker.news, no network access) |
+| 0.6.3 | ✅ Unit tests: refresh() upsert/dedup behavior, get_unclassified_headlines() ordering, record_classification() validation | M | `tests/unit/test_news_ingestion.py` | Done 2026-08-25 — 12 unit tests passing (mocked yf.Ticker.news, no network access; grew from 7 during the final-review fix wave — per-ticker isolation, missing-published_at guard, throttle, and relevance-range regression tests added) |
 | 0.6.4 | ✅ Wire `news_ingestion.refresh(equity_tickers)` into `jobs/nightly.py` | S | `jobs/nightly.py` | Per §24.3. Wired into nightly.py loop; reuses sp500 equity_tickers already fetched; tested |
 | 0.6.5 | ⬜ One-time live run: confirm `jobs/nightly.py`'s next scheduled run populates `news_headlines` for sp500 | — | live DB | Verification, not a build task — confirm via `job_log` and a row count check, no manual trigger needed given the nightly schedule |
+| 0.6.6 | ✅ Widen news scope beyond sp500 to cover sector/market-wide news | S | `jobs/nightly.py` | Done 2026-08-25 — verified live that `yf.Ticker(ticker).news` returns genuinely category-appropriate headlines for non-equity tickers too (XLK → sector commentary, SPY → market-wide commentary, ^VIX → sentiment commentary). Widened the nightly call to also include the `etf`/`macro`/`index`/`global_index` tags — same table, same function, wider ticker list. No schema or module change needed. |
 
 ### Explicitly out of scope for Phase 0.6
 - **Automated sentiment classification** — deliberately not built (ADR-18). Classification is a manual, on-request workflow performed interactively.
 - **"Sentiment trend in signal snapshot" / "digest flag on spikes"** — depend on M1's signal-snapshot/digest system, which doesn't exist yet. Revisit once M1 ships.
-- **Narrowing scope to a screener shortlist** — depends on M1's `screener.py`. Currently scoped to `sp500` as the closest stand-in (ADR-19); revisit once a real shortlist exists.
+- **Narrowing scope to a screener shortlist** — depends on M1's `screener.py`. Currently scoped to `sp500` (for company-specific news) as the closest stand-in (ADR-19); revisit once a real shortlist exists. Sector/macro/index scope (0.6.6) is unaffected by this — those tiers were never meant to be shortlist-scoped.
 
 ### Phase 0.6 exit criteria
-- `news_headlines` table exists and `jobs/nightly.py` populates it nightly for `sp500` without manual intervention
+- `news_headlines` table exists and `jobs/nightly.py` populates it nightly for `sp500` + curated sector/macro/index/global-index tickers without manual intervention
 - At least one round-trip of the interactive classification workflow demonstrated (headlines classified, `sentiment`/`relevance`/`classified_at` populated)
 
 ---
