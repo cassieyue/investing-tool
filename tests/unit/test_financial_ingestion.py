@@ -55,7 +55,25 @@ def _seed_for_valuation(tmp_db, ticker, adj_close, total_debt=0, cash=0,
     )
 
 
-def test_update_valuation_ratios_persists_market_cap_and_band(tmp_db):
+def test_update_valuation_ratios_persists_ttm_ratios(tmp_db):
+    from data.financial_ingestion import _update_valuation_ratios
+
+    _seed_for_valuation(tmp_db, "AAPL", adj_close=200.0, revenue=4e11,
+                         ebitda=1.3e11, eps_diluted=6.5, fcf=1e11)
+
+    _update_valuation_ratios("AAPL", {"sharesOutstanding": 15_000_000_000})
+
+    row = connection.fetchone(
+        """SELECT pe_ttm, ev_ebitda_ttm, ev_revenue_ttm, p_fcf_ttm
+           FROM financials WHERE ticker='AAPL' AND period_type='ttm'""",
+        db_path=tmp_db,
+    )
+    assert row["pe_ttm"] == pytest.approx(200.0 / 6.5)
+    assert row["p_fcf_ttm"] is not None
+
+
+def test_update_valuation_ratios_does_not_write_market_cap(tmp_db):
+    """market_cap/market_cap_band are solely _update_info_derived_fields()'s responsibility now."""
     from data.financial_ingestion import _update_valuation_ratios
 
     _seed_for_valuation(tmp_db, "AAPL", adj_close=200.0, revenue=4e11,
@@ -67,29 +85,99 @@ def test_update_valuation_ratios_persists_market_cap_and_band(tmp_db):
         "SELECT market_cap, market_cap_band FROM securities WHERE ticker='AAPL'",
         db_path=tmp_db,
     )
-    assert row["market_cap"] == pytest.approx(200.0 * 15_000_000_000)
-    assert row["market_cap_band"] == "mega"
+    assert row["market_cap"] is None
+    assert row["market_cap_band"] is None
 
 
-def test_update_valuation_ratios_leaves_market_cap_untouched_when_no_shares(tmp_db):
-    """A transient info miss (no sharesOutstanding) must not null out a previously-good value."""
-    from data.financial_ingestion import _update_valuation_ratios
+# ─────────────────────────────────────────────────────────────────────────────
+# _update_info_derived_fields()
+# ─────────────────────────────────────────────────────────────────────────────
 
-    _seed_for_valuation(tmp_db, "AAPL", adj_close=200.0, revenue=4e11,
-                         ebitda=1.3e11, eps_diluted=6.5, fcf=1e11)
+def _seed_equity_for_info(tmp_db, ticker, sector="", industry="",
+                           market_cap=None, market_cap_band=None, description=None):
     connection.execute(
-        "UPDATE securities SET market_cap=3e12, market_cap_band='mega' WHERE ticker='AAPL'",
+        """INSERT INTO securities
+           (ticker, name, security_type, active, created_at, updated_at,
+            sector, industry, market_cap, market_cap_band, description)
+           VALUES (?, ?, 'equity', 1, '2026-01-01', '2026-01-01', ?, ?, ?, ?, ?)""",
+        (ticker, ticker, sector, industry, market_cap, market_cap_band, description),
         db_path=tmp_db,
     )
 
-    _update_valuation_ratios("AAPL", {})  # no sharesOutstanding this time
+
+def test_update_info_derived_fields_writes_sector_market_cap_description(tmp_db):
+    from data.financial_ingestion import _update_info_derived_fields
+    _seed_equity_for_info(tmp_db, "NEWCO")
+
+    _update_info_derived_fields("NEWCO", {
+        "sector": "Technology", "industry": "Semiconductors",
+        "marketCap": 5_000_000_000, "longBusinessSummary": "Makes chips.",
+    })
 
     row = connection.fetchone(
-        "SELECT market_cap, market_cap_band FROM securities WHERE ticker='AAPL'",
+        """SELECT sector, industry, market_cap, market_cap_band, description
+           FROM securities WHERE ticker='NEWCO'""",
         db_path=tmp_db,
+    )
+    assert row["sector"] == "Technology"
+    assert row["industry"] == "Semiconductors"
+    assert row["market_cap"] == pytest.approx(5_000_000_000)
+    assert row["market_cap_band"] == "mid"
+    assert row["description"] == "Makes chips."
+
+
+def test_update_info_derived_fields_does_not_overwrite_existing_sector_with_blank(tmp_db):
+    """Coalescing: a blank sector/industry from .info must not wipe existing good data."""
+    from data.financial_ingestion import _update_info_derived_fields
+    _seed_equity_for_info(tmp_db, "AAPL", sector="Technology", industry="Consumer Electronics")
+
+    _update_info_derived_fields("AAPL", {"sector": "", "industry": ""})
+
+    row = connection.fetchone(
+        "SELECT sector, industry FROM securities WHERE ticker='AAPL'", db_path=tmp_db,
+    )
+    assert row["sector"] == "Technology"
+    assert row["industry"] == "Consumer Electronics"
+
+
+def test_update_info_derived_fields_leaves_market_cap_untouched_on_transient_miss(tmp_db):
+    """A transient info miss (empty info dict) must not null out a previously-good value."""
+    from data.financial_ingestion import _update_info_derived_fields
+    _seed_equity_for_info(tmp_db, "AAPL", market_cap=3e12, market_cap_band="mega")
+
+    _update_info_derived_fields("AAPL", {})
+
+    row = connection.fetchone(
+        "SELECT market_cap, market_cap_band FROM securities WHERE ticker='AAPL'", db_path=tmp_db,
     )
     assert row["market_cap"] == pytest.approx(3e12)
     assert row["market_cap_band"] == "mega"
+
+
+def test_update_info_derived_fields_upserts_earnings_calendar(tmp_db):
+    from data.financial_ingestion import _update_info_derived_fields
+    _seed_equity_for_info(tmp_db, "NVDA")
+
+    _update_info_derived_fields("NVDA", {"earningsTimestampStart": 1787774400})  # 2026-08-26 UTC
+
+    row = connection.fetchone(
+        "SELECT next_earnings_date, source FROM earnings_calendar WHERE ticker='NVDA'",
+        db_path=tmp_db,
+    )
+    assert row["next_earnings_date"] == "2026-08-26"
+    assert row["source"] == "yfinance"
+
+
+def test_update_info_derived_fields_skips_earnings_calendar_when_missing(tmp_db):
+    from data.financial_ingestion import _update_info_derived_fields
+    _seed_equity_for_info(tmp_db, "NEWCO")
+
+    _update_info_derived_fields("NEWCO", {"sector": "Technology"})
+
+    row = connection.fetchone(
+        "SELECT * FROM earnings_calendar WHERE ticker='NEWCO'", db_path=tmp_db,
+    )
+    assert row is None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -150,6 +238,35 @@ def test_stale_gate_skips_recently_attempted_ticker(tmp_db):
 
     mock_yf.Ticker.assert_not_called()
     assert result["skipped"] == 1
+
+
+def test_refresh_one_populates_info_fields_even_when_income_data_is_empty(tmp_db):
+    """
+    A ticker with zero quarterly income data (e.g. thin coverage, delisted)
+    must still get sector/market_cap populated from .info before refresh()
+    fails it for missing income data — these fields don't need TTM/income
+    data at all, so they shouldn't be blocked by a ticker that lacks it.
+    """
+    import data.financial_ingestion as mod
+    _seed_security(tmp_db, "THIN")
+
+    mock_ticker = MagicMock()
+    mock_ticker.quarterly_income_stmt = pd.DataFrame()
+    mock_ticker.quarterly_financials = pd.DataFrame()
+    mock_ticker.quarterly_balance_sheet = pd.DataFrame()
+    mock_ticker.quarterly_cashflow = pd.DataFrame()
+    mock_ticker.info = {"sector": "Energy", "marketCap": 296_601_984}
+
+    with patch.object(mod, "yf") as mock_yf:
+        mock_yf.Ticker.return_value = mock_ticker
+        result = mod.refresh(["THIN"])
+
+    assert result["failed"] == ["THIN"]  # still fails overall — no income data
+    row = connection.fetchone(
+        "SELECT sector, market_cap FROM securities WHERE ticker='THIN'", db_path=tmp_db,
+    )
+    assert row["sector"] == "Energy"
+    assert row["market_cap"] == pytest.approx(296_601_984)
 
 
 def test_stale_attempt_is_retried(tmp_db):

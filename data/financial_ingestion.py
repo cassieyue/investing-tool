@@ -1,5 +1,8 @@
 """
-Financial data ingestion — quarterly fundamentals + TTM figures + valuation ratios.
+Financial data ingestion — quarterly fundamentals + TTM figures + valuation
+ratios, plus sector/industry/market_cap/description/earnings_calendar
+populated from the same yfinance .info payload, independent of whether
+quarterly financials succeed (see _update_info_derived_fields).
 Source: yfinance (free, no API key required).
 Staleness gate: skip tickers *attempted* within _STALE_DAYS (quarterly cadence),
 tracked on securities.fundamentals_attempted_at.
@@ -85,6 +88,11 @@ def _refresh_one(ticker: str) -> None:
         info = t.info or {}
     except Exception:
         pass
+
+    # Independent of whether quarterly income data exists at all — a ticker
+    # with zero income statements (delisted, thinly covered) can still have
+    # a perfectly good sector/market_cap/description in .info.
+    _update_info_derived_fields(ticker, info)
 
     if income.empty:
         raise ValueError(f"No income data from yfinance for {ticker}")
@@ -192,11 +200,11 @@ def _update_valuation_ratios(ticker: str, info: dict) -> None:
     if not shares:
         return
 
+    # market_cap/market_cap_band on `securities` are populated by
+    # _update_info_derived_fields() from info["marketCap"] directly (Yahoo's
+    # own figure, available without a price row or TTM data) — this local
+    # market_cap is only for the EV-based ratios below, which do need TTM.
     market_cap = price * shares
-    connection.execute(
-        "UPDATE securities SET market_cap=?, market_cap_band=? WHERE ticker=?",
-        (market_cap, _band_for(market_cap), ticker),
-    )
     total_debt = ttm_row["total_debt"] or 0
     cash = ttm_row["cash"] or 0
     ev = market_cap + total_debt - cash
@@ -217,6 +225,67 @@ def _update_valuation_ratios(ticker: str, info: dict) -> None:
            WHERE ticker=? AND period_type='ttm'""",
         (pe_ttm, ev_ebitda, ev_revenue, p_fcf, ticker),
     )
+
+
+def _update_info_derived_fields(ticker: str, info: dict) -> None:
+    """
+    Populate sector/industry/market_cap/market_cap_band/description on
+    securities, and next_earnings_date on earnings_calendar, from the same
+    yfinance .info payload already fetched in _refresh_one() — independent
+    of whether quarterly financials/TTM computation succeeds, since none of
+    these fields need TTM data. Only writes a field when info actually has
+    it; never nulls out a previously-good value on a transient info miss.
+    """
+    sector = info.get("sector") or ""
+    industry = info.get("industry") or ""
+    if sector or industry:
+        connection.execute(
+            """UPDATE securities
+               SET sector=COALESCE(NULLIF(?, ''), sector),
+                   industry=COALESCE(NULLIF(?, ''), industry)
+               WHERE ticker=?""",
+            (sector, industry, ticker),
+        )
+
+    market_cap = _safe_float(info.get("marketCap"))
+    if market_cap:
+        connection.execute(
+            "UPDATE securities SET market_cap=?, market_cap_band=? WHERE ticker=?",
+            (market_cap, _band_for(market_cap), ticker),
+        )
+
+    description = info.get("longBusinessSummary")
+    if description:
+        connection.execute(
+            "UPDATE securities SET description=? WHERE ticker=?",
+            (description[:500], ticker),
+        )
+
+    # earningsTimestamp is unreliable (often the *last* reported date, not
+    # the next one — verified live against yfinance 2026-08-25).
+    # earningsTimestampStart consistently points at the upcoming report.
+    next_earnings_date = _parse_earnings_date(info.get("earningsTimestampStart"))
+    if next_earnings_date:
+        connection.execute(
+            """INSERT INTO earnings_calendar (ticker, next_earnings_date, source, updated_date)
+               VALUES (?, ?, 'yfinance', ?)
+               ON CONFLICT(ticker) DO UPDATE SET
+                   next_earnings_date = excluded.next_earnings_date,
+                   source = excluded.source,
+                   updated_date = excluded.updated_date""",
+            (ticker, next_earnings_date, date.today().isoformat()),
+        )
+
+
+def _parse_earnings_date(ts) -> str | None:
+    """Convert a Unix timestamp (as returned by yfinance) to YYYY-MM-DD."""
+    if ts is None:
+        return None
+    try:
+        from datetime import datetime, timezone
+        return datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%d")
+    except Exception:
+        return None
 
 
 def _band_for(market_cap: float | None) -> str | None:
