@@ -2,6 +2,10 @@
 db/*.db
 db/*.db-shm
 db/*.db-wal
+db/backups/
+
+# Operational logs
+logs/
 
 # Python
 __pycache__/
