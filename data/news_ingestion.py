@@ -5,6 +5,7 @@ get_unclassified_headlines()/record_classification() exist to be called
 interactively (e.g. by a Claude Code session on request), never from a job.
 """
 import logging
+import time
 from datetime import date
 
 import yfinance as yf
@@ -14,6 +15,7 @@ from db import connection
 logger = logging.getLogger(__name__)
 
 _VALID_SENTIMENTS = ("positive", "negative", "neutral")
+_THROTTLE_SECS = 0.5
 
 _INSERT_SQL = """
 INSERT OR IGNORE INTO news_headlines
@@ -22,12 +24,16 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 
-def refresh(tickers: list[str]) -> dict:
+def refresh(tickers: list[str], throttle_secs: float = _THROTTLE_SECS) -> dict:
     """
     For each ticker, fetch yf.Ticker(ticker).news and upsert any new stories.
     INSERT OR IGNORE on (ticker, story_id) means already-seen stories are
     silently skipped, not re-fetched or re-summarized — this makes refresh()
-    safe to call every night with no staleness gate needed.
+    safe to call every night with no staleness gate needed. The entire
+    per-ticker body (fetch, item processing, DB writes) is wrapped in one
+    try/except so a failure processing one ticker's items (a malformed
+    item shape, a DB-level error) can't abort processing of the remaining
+    tickers in the same call.
     Returns {inserted, skipped, failed}.
     """
     today = date.today().isoformat()
@@ -37,35 +43,36 @@ def refresh(tickers: list[str]) -> dict:
     for ticker in tickers:
         try:
             items = yf.Ticker(ticker).news or []
+            for item in items:
+                content = item.get("content") or {}
+                story_id = content.get("id") or item.get("id")
+                title = content.get("title")
+                published_at = content.get("pubDate")
+                if not story_id or not title or not published_at:
+                    continue
+
+                cursor = connection.execute(
+                    _INSERT_SQL,
+                    (
+                        ticker,
+                        story_id,
+                        title,
+                        content.get("summary"),
+                        (content.get("provider") or {}).get("displayName"),
+                        (content.get("canonicalUrl") or {}).get("url"),
+                        published_at,
+                        today,
+                    ),
+                )
+                if cursor.rowcount:
+                    inserted += 1
+                else:
+                    skipped += 1
         except Exception as exc:
             logger.warning("news_ingestion failed for %s: %s", ticker, exc)
             failed.append(ticker)
-            continue
 
-        for item in items:
-            content = item.get("content") or {}
-            story_id = content.get("id") or item.get("id")
-            title = content.get("title")
-            if not story_id or not title:
-                continue
-
-            cursor = connection.execute(
-                _INSERT_SQL,
-                (
-                    ticker,
-                    story_id,
-                    title,
-                    content.get("summary"),
-                    (content.get("provider") or {}).get("displayName"),
-                    (content.get("canonicalUrl") or {}).get("url"),
-                    content.get("pubDate"),
-                    today,
-                ),
-            )
-            if cursor.rowcount:
-                inserted += 1
-            else:
-                skipped += 1
+        time.sleep(throttle_secs)
 
     logger.info(
         "news_ingestion.refresh: inserted=%d skipped=%d failed=%d",
@@ -95,10 +102,15 @@ def record_classification(ticker: str, story_id: str, sentiment: str, relevance:
     """
     Record a sentiment/relevance classification for one headline.
     sentiment must be one of 'positive'/'negative'/'neutral'.
+    relevance must be between 0.0 and 1.0.
     """
     if sentiment not in _VALID_SENTIMENTS:
         raise ValueError(
             f"Invalid sentiment {sentiment!r} — must be one of {_VALID_SENTIMENTS}"
+        )
+    if not (0.0 <= relevance <= 1.0):
+        raise ValueError(
+            f"Invalid relevance {relevance!r} — must be between 0.0 and 1.0"
         )
     connection.execute(
         """UPDATE news_headlines

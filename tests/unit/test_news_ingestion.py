@@ -1,6 +1,7 @@
 """
 Unit tests for data/news_ingestion.py.
-All yfinance calls are mocked — no network access.
+All yfinance calls are mocked and time.sleep is patched out — no network
+access, no real throttle delay.
 """
 from unittest.mock import MagicMock, patch
 
@@ -55,7 +56,7 @@ def test_refresh_inserts_headlines_with_all_fields_mapped(tmp_db):
                             source="Yahoo Finance", url="https://example.com/apple",
                             pub_date="2026-08-24T12:54:06Z")
 
-    with patch.object(mod, "yf") as mock_yf:
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"):
         mock_yf.Ticker.return_value = _fake_ticker([item])
         result = mod.refresh(["AAPL"])
 
@@ -82,7 +83,7 @@ def test_refresh_is_idempotent_on_repeated_calls(tmp_db):
     _seed_security(tmp_db, "AAPL")
     item = _fake_news_item("story-1", "Apple unveils new Mac")
 
-    with patch.object(mod, "yf") as mock_yf:
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"):
         mock_yf.Ticker.return_value = _fake_ticker([item])
         first = mod.refresh(["AAPL"])
         second = mod.refresh(["AAPL"])
@@ -109,7 +110,7 @@ def test_refresh_isolates_per_ticker_failure(tmp_db):
             raise Exception("network error")
         return _fake_ticker([good_item])
 
-    with patch.object(mod, "yf") as mock_yf:
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"):
         mock_yf.Ticker.side_effect = _ticker_side_effect
         result = mod.refresh(["AAPL", "BROKEN"])
 
@@ -129,13 +130,89 @@ def test_refresh_skips_item_with_no_story_id(tmp_db):
     bad_item = {"content": {"title": "No id here", "pubDate": "2026-08-24T12:00:00Z"}}
     good_item = _fake_news_item("story-1", "Apple unveils new Mac")
 
-    with patch.object(mod, "yf") as mock_yf:
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"):
         mock_yf.Ticker.return_value = _fake_ticker([bad_item, good_item])
         result = mod.refresh(["AAPL"])
 
     assert result["inserted"] == 1
     rows = connection.fetchall("SELECT * FROM news_headlines WHERE ticker='AAPL'", db_path=tmp_db)
     assert len(rows) == 1
+
+
+def test_refresh_isolates_db_write_failure_not_just_fetch_failure(tmp_db):
+    """
+    Regression: the per-ticker try/except must cover item processing and DB
+    writes, not only the network fetch. UNSEEDED is not in `securities`, so
+    its INSERT trips the FOREIGN KEY constraint (SQLite's OR IGNORE resolution
+    behaves as ABORT for FK errors). That must fail only that ticker — the
+    later, properly-seeded ticker must still be inserted.
+    """
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")  # note: "UNSEEDED" deliberately NOT seeded
+    bad_item = _fake_news_item("story-fk", "Story for an unknown ticker")
+    good_item = _fake_news_item("story-1", "Apple unveils new Mac")
+
+    def _ticker_side_effect(ticker):
+        return _fake_ticker([bad_item] if ticker == "UNSEEDED" else [good_item])
+
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"):
+        mock_yf.Ticker.side_effect = _ticker_side_effect
+        result = mod.refresh(["UNSEEDED", "AAPL"])
+
+    assert result["failed"] == ["UNSEEDED"]
+    assert result["inserted"] == 1
+    row = connection.fetchone(
+        "SELECT * FROM news_headlines WHERE ticker='AAPL' AND story_id='story-1'",
+        db_path=tmp_db,
+    )
+    assert row is not None
+    assert connection.fetchone(
+        "SELECT * FROM news_headlines WHERE ticker='UNSEEDED'", db_path=tmp_db
+    ) is None
+
+
+def test_refresh_skips_item_with_no_published_at(tmp_db):
+    """
+    published_at is NOT NULL in the schema. An item with a valid id/title but
+    no pubDate must be an explicit skip, not an INSERT OR IGNORE-suppressed
+    constraint violation masquerading as ordinary dedup.
+    """
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    no_date_item = _fake_news_item("story-nodate", "No pub date", pub_date=None)
+    good_item = _fake_news_item("story-1", "Apple unveils new Mac")
+
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"):
+        mock_yf.Ticker.return_value = _fake_ticker([no_date_item, good_item])
+        result = mod.refresh(["AAPL"])
+
+    assert result["inserted"] == 1
+    assert result["skipped"] == 0
+    assert result["failed"] == []
+    rows = connection.fetchall(
+        "SELECT * FROM news_headlines WHERE ticker='AAPL'", db_path=tmp_db
+    )
+    assert len(rows) == 1
+    assert rows[0]["story_id"] == "story-1"
+
+
+def test_refresh_throttles_between_tickers(tmp_db):
+    """A sleep must happen once per ticker, on the success and failure paths alike."""
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    _seed_security(tmp_db, "BROKEN")
+
+    def _ticker_side_effect(ticker):
+        if ticker == "BROKEN":
+            raise Exception("network error")
+        return _fake_ticker([_fake_news_item("story-1", "Apple unveils new Mac")])
+
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time") as mock_time:
+        mock_yf.Ticker.side_effect = _ticker_side_effect
+        mod.refresh(["AAPL", "BROKEN"], throttle_secs=0.25)
+
+    assert mock_time.sleep.call_count == 2
+    mock_time.sleep.assert_called_with(0.25)
 
 
 def test_get_unclassified_headlines_returns_oldest_first_and_respects_limit(tmp_db):
@@ -205,6 +282,29 @@ def test_record_classification_rejects_invalid_sentiment(tmp_db):
     assert row["sentiment"] is None
 
 
+def test_record_classification_rejects_out_of_range_relevance(tmp_db):
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 's1', 'Some story', '2026-08-20T00:00:00Z', '2026-08-24')""",
+        db_path=tmp_db,
+    )
+
+    with pytest.raises(ValueError, match="relevance"):
+        mod.record_classification("AAPL", "s1", "positive", 1.5)
+    with pytest.raises(ValueError, match="relevance"):
+        mod.record_classification("AAPL", "s1", "positive", -0.1)
+
+    row = connection.fetchone(
+        "SELECT sentiment, relevance, classified_at FROM news_headlines WHERE ticker='AAPL' AND story_id='s1'",
+        db_path=tmp_db,
+    )
+    assert row["relevance"] is None
+    assert row["sentiment"] is None
+    assert row["classified_at"] is None
+
+
 def test_refresh_handles_content_none_gracefully(tmp_db):
     """Regression: item with content=None must not crash the batch. Must continue processing."""
     import data.news_ingestion as mod
@@ -214,7 +314,7 @@ def test_refresh_handles_content_none_gracefully(tmp_db):
     # Good item mixed in after
     good_item = _fake_news_item("story-1", "Apple unveils new Mac")
 
-    with patch.object(mod, "yf") as mock_yf:
+    with patch.object(mod, "yf") as mock_yf, patch.object(mod, "time"):
         mock_yf.Ticker.return_value = _fake_ticker([bad_item, good_item])
         result = mod.refresh(["AAPL"])
 

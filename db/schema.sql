@@ -308,4 +308,4 @@ CREATE INDEX IF NOT EXISTS idx_screener_runs_date
     ON screener_runs(run_date DESC, profile);
 
 CREATE INDEX IF NOT EXISTS idx_news_headlines_unclassified
-    ON news_headlines(ticker) WHERE sentiment IS NULL;
+    ON news_headlines(published_at) WHERE sentiment IS NULL;
