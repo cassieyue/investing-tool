@@ -34,7 +34,14 @@ CREATE TABLE IF NOT EXISTS securities (
     description         TEXT,
     fund_category_date  TEXT,           -- stale-gate: last time fund enrichment was attempted for this ticker
     fundamentals_attempted_at TEXT,     -- stale-gate: last time financial_ingestion.refresh() attempted this ticker, success or failure
-    estimates_attempted_at    TEXT      -- stale-gate: last time estimates_ingestion.refresh() attempted this ticker, success or failure
+    estimates_attempted_at    TEXT,     -- stale-gate: last time estimates_ingestion.refresh() attempted this ticker, success or failure
+    -- Security profile (Phase 0.7 addendum — sourced from the same .info dict already fetched by financial_ingestion.py)
+    country                    TEXT,
+    currency                   TEXT,
+    beta                        REAL,
+    shares_outstanding          REAL,
+    listed_date                 TEXT,    -- first-trade date, from .info firstTradeDateMilliseconds
+    corporate_actions_attempted_at TEXT  -- stale-gate: last time corporate_actions_ingestion.refresh() attempted this ticker, success or failure
 );
 
 -- Many-to-many: ticker <-> universe membership
@@ -114,6 +121,19 @@ CREATE TABLE IF NOT EXISTS estimates (
 );
 
 -- ─────────────────────────────────────────────────────────────────
+-- CORPORATE ACTIONS
+-- ─────────────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS corporate_actions (
+    ticker       TEXT NOT NULL REFERENCES securities(ticker),
+    action_date  TEXT NOT NULL,        -- ISO date the split/dividend took effect
+    action_type  TEXT NOT NULL,        -- split / dividend
+    value        REAL NOT NULL,        -- split ratio (e.g. 4.0 for a 4:1 split) or dividend $/share
+    fetched_at   TEXT NOT NULL,
+    PRIMARY KEY (ticker, action_date, action_type)
+);
+
+-- ─────────────────────────────────────────────────────────────────
 -- NEWS DATA
 -- ─────────────────────────────────────────────────────────────────
 
@@ -129,6 +149,9 @@ CREATE TABLE IF NOT EXISTS news_headlines (
     sentiment       TEXT,                 -- positive / negative / neutral — NULL until classified
     relevance       REAL,                 -- 0.0-1.0 — NULL until classified
     classified_at   TEXT,                 -- NULL until classified
+    event_type      TEXT,                 -- earnings/guidance/ma/regulatory/litigation/management/analyst_rating/product/macro/other
+    sentiment_score REAL,                 -- -1.0 to 1.0, continuous companion to the sentiment label
+    dismissed       INTEGER NOT NULL DEFAULT 0,  -- 1 = reviewed-and-not-relevant (noise), excluded from the classification queue
     PRIMARY KEY (ticker, story_id)
 );
 
