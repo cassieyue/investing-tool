@@ -1,7 +1,7 @@
 # Development Plan — Investment Tool
-> Version: 1.4 | Created: 2026-06-22 | Updated: 2026-08-25 | Status: Active
-> Tech spec: `dev/tech-spec.md` v1.3 | Arch: `dev/arch-design.md` v1.4
-> Roadmap milestone: Phase 0 (Security Master Foundation) → Phase 0.5 (Full-Universe Coverage) → Phase 0.6 (News/Sentiment) → M1 (Wks 1–7) → M2 (Wks 8–10) → M3 (Wks 11–13)
+> Version: 1.5 | Created: 2026-06-22 | Updated: 2026-08-25 | Status: Active
+> Tech spec: `dev/tech-spec.md` v1.4 | Arch: `dev/arch-design.md` v1.5
+> Roadmap milestone: Phase 0 (Security Master Foundation) → Phase 0.5 (Full-Universe Coverage) → Phase 0.6 (News/Sentiment) → Phase 0.7 (Structural Gaps) → M1 (Wks 1–7) → M2 (Wks 8–10) → M3 (Wks 11–13)
 
 Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 
@@ -129,6 +129,33 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 ### Phase 0.6 exit criteria
 - `news_headlines` table exists and `jobs/nightly.py` populates it nightly for `sp500` + curated sector/macro/index/global-index tickers without manual intervention
 - At least one round-trip of the interactive classification workflow demonstrated (headlines classified, `sentiment`/`relevance`/`classified_at` populated)
+
+---
+
+## Phase 0.7 — Structural Gaps: Security Profile, Corporate Actions, News Classification Depth (2026-08-25 addendum)
+
+> Triggered by Cassia's request to review the security master and news tables "from a structure standpoint." Scoped per `dev/arch-design.md` §14 (ADR-20–23) / `dev/tech-spec.md` §25. A permanent-identifier field (ISIN/CUSIP) was investigated and rejected — see ADR-21 — after live testing showed yfinance's `.isin` lookup wrong or missing for 7 of 8 mega-cap tickers tested.
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| 0.7.1 | ⬜ Add `securities` columns: `country`, `currency`, `beta`, `shares_outstanding`, `listed_date`, `corporate_actions_attempted_at` | S | `db/schema.sql`, `db/connection.py` | Per §25.1. Via `_COLUMN_MIGRATIONS`, idempotent `ALTER TABLE` |
+| 0.7.2 | ⬜ Add `corporate_actions` table | S | `db/schema.sql` | Per §25.2. PRIMARY KEY (ticker, action_date, action_type) |
+| 0.7.3 | ⬜ Add `news_headlines` columns: `event_type`, `sentiment_score`, `dismissed` | S | `db/schema.sql`, `db/connection.py` | Per §25.3 |
+| 0.7.4 | ⬜ Extend `_update_info_derived_fields()` to write `country`/`currency`/`beta`/`shares_outstanding`/`dividend_rate`(equities)/`listed_date` | M | `data/financial_ingestion.py` | Per §25.4. Zero new API calls — all sourced from the `.info` dict already fetched |
+| 0.7.5 | ⬜ Write `data/corporate_actions_ingestion.py` — `refresh()` | M | `data/corporate_actions_ingestion.py` | Per §25.5. Splits + dividends only, buybacks out of scope (ADR-22) |
+| 0.7.6 | ⬜ Add `_corporate_actions_ordered_tickers()` and wire `corporate_actions_ingestion.refresh()` into `jobs/nightly.py` | S | `jobs/nightly.py` | Per §25.7. Reuses `_FUNDAMENTALS_BUDGET` |
+| 0.7.7 | ⬜ Extend `data/news_ingestion.py` — `record_classification()` gains `event_type`/`sentiment_score`; add `dismiss_headline()`; `get_unclassified_headlines()` excludes `dismissed=1` | M | `data/news_ingestion.py` | Per §25.6 |
+| 0.7.8 | ⬜ Unit tests for all of the above | M | `tests/unit/test_financial_ingestion.py`, `tests/unit/test_corporate_actions_ingestion.py` (new), `tests/unit/test_news_ingestion.py` | Follow the established `tmp_db` + mocked-`yf` pattern |
+
+### Explicitly out of scope for Phase 0.7
+- **Permanent identifier (ISIN/CUSIP)** — investigated and rejected this round (ADR-21). yfinance's `.isin` lookup was wrong or missing for 7 of 8 mega-cap tickers tested live (only AAPL returned a valid ISIN; GOOGL returned a mismatched Canadian-prefixed ISIN). Revisit only with a more reliable data source, if a real ticker-rename incident ever makes it worth solving.
+- **Buyback announcements** — no free data source exists via yfinance (ADR-22). `corporate_actions` covers splits and dividends only.
+- **Ownership/institutional flow, analyst-rating-change events, index-membership history** — flagged during the structural review as other missing entities, but not requested for this round; remain unplanned.
+
+### Phase 0.7 exit criteria
+- `securities` and `news_headlines` carry the new columns; `corporate_actions` table exists
+- `jobs/nightly.py`'s corporate-actions step runs without manual intervention, budget-capped the same as fundamentals
+- `record_classification()` requires `event_type`/`sentiment_score`; `dismiss_headline()` exists and dismissed rows no longer surface in `get_unclassified_headlines()`
 
 ---
 

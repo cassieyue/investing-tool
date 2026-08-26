@@ -1,7 +1,7 @@
 # Technical Specification — Investment Tool
-> Version: 1.3 | Created: 2026-06-22 | Updated: 2026-08-25 | Status: Active
-> Arch design: `dev/arch-design.md` v1.4 | PRD: `pm/prd.md` (Phase 1: Security Master Foundation)
-> §1–21 cover the original screener pipeline (unchanged). §22 is the 2026-08-19 Phase 1 addendum. §23 is the 2026-08-20 full-universe coverage addendum. §24 is the 2026-08-25 news/sentiment addendum.
+> Version: 1.4 | Created: 2026-06-22 | Updated: 2026-08-25 | Status: Active
+> Arch design: `dev/arch-design.md` v1.5 | PRD: `pm/prd.md` (Phase 1: Security Master Foundation)
+> §1–21 cover the original screener pipeline (unchanged). §22 is the 2026-08-19 Phase 1 addendum. §23 is the 2026-08-20 full-universe coverage addendum. §24 is the 2026-08-25 news/sentiment addendum. §25 is the 2026-08-25 structural-gaps addendum (Phase 0.7).
 
 ---
 
@@ -1188,3 +1188,272 @@ No skill file or slash command is being built for this. When Cassia asks Claude 
 ### 24.5 Dependencies
 
 None new — `yfinance` is already a dependency (used for prices, financials, estimates, fund info).
+
+---
+
+## 25. Phase 0.7 Addendum (2026-08-25) — Structural Gaps: Security Profile, Corporate Actions, News Classification Depth
+
+Scoped per `dev/arch-design.md` §14 (ADR-20 through ADR-23). §1–24 above are unchanged.
+
+### 25.1 Schema: `securities` additions
+
+```sql
+ALTER TABLE securities ADD COLUMN country TEXT;
+ALTER TABLE securities ADD COLUMN currency TEXT;
+ALTER TABLE securities ADD COLUMN beta REAL;
+ALTER TABLE securities ADD COLUMN shares_outstanding REAL;
+ALTER TABLE securities ADD COLUMN listed_date TEXT;              -- first-trade date, from .info firstTradeDateMilliseconds
+ALTER TABLE securities ADD COLUMN corporate_actions_attempted_at TEXT;  -- stale-gate for corporate_actions_ingestion.py
+```
+
+Added via `db/connection.py`'s existing `_COLUMN_MIGRATIONS` mechanism (idempotent `ALTER TABLE`, same pattern already used for `fundamentals_attempted_at`/`estimates_attempted_at`), not a new table. `dividend_rate` already exists on `securities` (Phase 1 fund enrichment) — no schema change needed there, only a second writer (§25.2).
+
+### 25.2 Schema: `corporate_actions` — NEW table
+
+```sql
+CREATE TABLE IF NOT EXISTS corporate_actions (
+    ticker       TEXT NOT NULL REFERENCES securities(ticker),
+    action_date  TEXT NOT NULL,        -- ISO date the split/dividend took effect
+    action_type  TEXT NOT NULL,        -- split / dividend
+    value        REAL NOT NULL,        -- split ratio (e.g. 4.0 for a 4:1 split) or dividend $/share
+    fetched_at   TEXT NOT NULL,
+    PRIMARY KEY (ticker, action_date, action_type)
+);
+```
+
+`(ticker, action_date, action_type)` as the primary key: a ticker can have both a split and a dividend on the same date (rare but possible), and `INSERT OR IGNORE` on this key makes `refresh()` idempotent-safe to re-run.
+
+### 25.3 Schema: `news_headlines` additions
+
+```sql
+ALTER TABLE news_headlines ADD COLUMN event_type TEXT;         -- earnings/guidance/ma/regulatory/litigation/
+                                                                  -- management/analyst_rating/product/macro/other
+ALTER TABLE news_headlines ADD COLUMN sentiment_score REAL;     -- continuous companion to the sentiment label
+ALTER TABLE news_headlines ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0;
+```
+
+### 25.4 `data/financial_ingestion.py` — `_update_info_derived_fields()` extension
+
+Add to the existing function (after the `description` block, before the `next_earnings_date` block — order doesn't matter, each block is independent):
+
+```python
+    country = info.get("country")
+    currency = info.get("currency")
+    if country or currency:
+        connection.execute(
+            """UPDATE securities
+               SET country=COALESCE(?, country), currency=COALESCE(?, currency)
+               WHERE ticker=?""",
+            (country, currency, ticker),
+        )
+
+    beta = _safe_float(info.get("beta"))
+    if beta is not None:
+        connection.execute("UPDATE securities SET beta=? WHERE ticker=?", (beta, ticker))
+
+    shares_outstanding = _safe_float(info.get("sharesOutstanding"))
+    if shares_outstanding:
+        connection.execute(
+            "UPDATE securities SET shares_outstanding=? WHERE ticker=?",
+            (shares_outstanding, ticker),
+        )
+
+    dividend_rate = _safe_float(info.get("dividendRate"))
+    if dividend_rate is not None:
+        connection.execute(
+            "UPDATE securities SET dividend_rate=? WHERE ticker=?",
+            (dividend_rate, ticker),
+        )
+
+    first_trade_ms = info.get("firstTradeDateMilliseconds")
+    if first_trade_ms:
+        listed_date = _parse_earnings_date(first_trade_ms / 1000)
+        if listed_date:
+            connection.execute(
+                "UPDATE securities SET listed_date=? WHERE ticker=?",
+                (listed_date, ticker),
+            )
+```
+
+`_parse_earnings_date()` is reused as-is (it's a generic Unix-timestamp-to-`YYYY-MM-DD` converter despite the name) — `firstTradeDateMilliseconds` is in milliseconds, so it's divided by 1000 before the call; `earningsTimestampStart` is already in seconds. `country`/`currency` use `COALESCE(?, column)` (null-safe, not the `NULLIF`-on-empty-string variant used for `sector`/`industry`) since `.info` returns these as `None`, not `""`, when absent. `beta` is written even when `0.0` (a valid beta), hence the explicit `is not None` check rather than truthiness.
+
+### 25.5 `data/corporate_actions_ingestion.py` — NEW module
+
+```python
+"""
+Corporate actions ingestion — fetches yf.Ticker(ticker).actions (splits +
+dividends) and upserts into corporate_actions. Buybacks are out of scope —
+no free data source exists for buyback announcements (see ADR-22).
+Staleness gate: skip tickers *attempted* within _STALE_DAYS, tracked on
+securities.corporate_actions_attempted_at — same pattern as
+financial_ingestion.py's fundamentals_attempted_at.
+"""
+import logging
+from datetime import date, timedelta
+
+import yfinance as yf
+
+from db import connection
+
+logger = logging.getLogger(__name__)
+
+_STALE_DAYS = 90
+
+_INSERT_SQL = """
+INSERT OR IGNORE INTO corporate_actions
+    (ticker, action_date, action_type, value, fetched_at)
+VALUES (?, ?, ?, ?, ?)
+"""
+
+
+def refresh(tickers: list[str], max_tickers: int = None) -> dict:
+    """
+    For each ticker, fetch yf.Ticker(ticker).actions (a DataFrame with
+    'Dividends' and 'Stock Splits' columns, indexed by date) and upsert any
+    non-zero rows. Mirrors financial_ingestion.refresh()'s oldest-first,
+    attempt-stamped rotation exactly.
+    Returns {updated, skipped, failed, budget_hit}.
+    """
+    updated = skipped = 0
+    failed = []
+    budget_hit = False
+    stale_cutoff = (date.today() - timedelta(days=_STALE_DAYS)).isoformat()
+    today = date.today().isoformat()
+
+    for ticker in tickers:
+        row = connection.fetchone(
+            "SELECT corporate_actions_attempted_at FROM securities WHERE ticker=?",
+            (ticker,),
+        )
+        last_attempt = row["corporate_actions_attempted_at"] if row else None
+        if last_attempt and last_attempt > stale_cutoff:
+            skipped += 1
+            continue
+
+        if max_tickers is not None and updated + len(failed) >= max_tickers:
+            budget_hit = True
+            break
+
+        try:
+            actions = yf.Ticker(ticker).actions
+            for action_date, row_data in actions.iterrows():
+                iso_date = action_date.strftime("%Y-%m-%d")
+                split_ratio = row_data.get("Stock Splits", 0.0)
+                dividend = row_data.get("Dividends", 0.0)
+                if split_ratio:
+                    connection.execute(
+                        _INSERT_SQL, (ticker, iso_date, "split", float(split_ratio), today)
+                    )
+                if dividend:
+                    connection.execute(
+                        _INSERT_SQL, (ticker, iso_date, "dividend", float(dividend), today)
+                    )
+            updated += 1
+        except Exception as exc:
+            logger.warning("corporate_actions_ingestion failed for %s: %s", ticker, exc)
+            failed.append(ticker)
+        finally:
+            connection.execute(
+                "UPDATE securities SET corporate_actions_attempted_at=? WHERE ticker=?",
+                (today, ticker),
+            )
+
+    logger.info(
+        "corporate_actions_ingestion.refresh: updated=%d skipped=%d failed=%d budget_hit=%s",
+        updated, skipped, len(failed), budget_hit,
+    )
+    return {"updated": updated, "skipped": skipped, "failed": failed, "budget_hit": budget_hit}
+```
+
+The entire per-ticker body (fetch + row loop + inserts) is inside one `try/except`, matching the per-ticker/per-item full-body isolation pattern established in `price_ingestion.py` and `news_ingestion.py` — one malformed row can't abort the rest of the ticker's actions or the batch.
+
+### 25.6 `data/news_ingestion.py` — extensions
+
+```python
+_VALID_EVENT_TYPES = (
+    "earnings", "guidance", "ma", "regulatory", "litigation",
+    "management", "analyst_rating", "product", "macro", "other",
+)
+
+
+def record_classification(
+    ticker: str, story_id: str, sentiment: str, relevance: float,
+    event_type: str, sentiment_score: float,
+) -> None:
+    """
+    Record a full classification for one headline. sentiment must be one of
+    'positive'/'negative'/'neutral'; event_type must be one of
+    _VALID_EVENT_TYPES; relevance and sentiment_score are both 0.0-1.0
+    for relevance, -1.0 to 1.0 for sentiment_score (negative = bearish).
+    Raises ValueError before any write if sentiment or event_type is invalid.
+    """
+    if sentiment not in _VALID_SENTIMENTS:
+        raise ValueError(f"Invalid sentiment {sentiment!r} — must be one of {_VALID_SENTIMENTS}")
+    if event_type not in _VALID_EVENT_TYPES:
+        raise ValueError(f"Invalid event_type {event_type!r} — must be one of {_VALID_EVENT_TYPES}")
+    if not (0.0 <= relevance <= 1.0):
+        raise ValueError(f"Invalid relevance {relevance!r} — must be between 0.0 and 1.0")
+    if not (-1.0 <= sentiment_score <= 1.0):
+        raise ValueError(f"Invalid sentiment_score {sentiment_score!r} — must be between -1.0 and 1.0")
+    connection.execute(
+        """UPDATE news_headlines
+           SET sentiment=?, relevance=?, event_type=?, sentiment_score=?, classified_at=?
+           WHERE ticker=? AND story_id=?""",
+        (sentiment, relevance, event_type, sentiment_score, date.today().isoformat(), ticker, story_id),
+    )
+
+
+def dismiss_headline(ticker: str, story_id: str) -> None:
+    """
+    Mark a headline as reviewed-and-not-relevant, without recording any
+    sentiment/event_type/relevance — for headlines that are noise (e.g. a
+    charity press release) rather than genuinely neutral investment news.
+    """
+    connection.execute(
+        "UPDATE news_headlines SET dismissed=1, classified_at=? WHERE ticker=? AND story_id=?",
+        (date.today().isoformat(), ticker, story_id),
+    )
+```
+
+`get_unclassified_headlines()`'s `WHERE` clause gains `AND dismissed=0` alongside the existing `sentiment IS NULL AND published_at >= ?` — a dismissed headline must not resurface in the review queue.
+
+### 25.7 `jobs/nightly.py` — new step
+
+`equity_tickers`/`etf_tickers` (the `sp500`/`etf` universe-tag lists used elsewhere in `run()`) are the wrong input here — they're unordered and `equity_tickers` is sp500-only. Corporate actions needs the same oldest-`attempted_at`-first rotation over the *full* equity+ETF universe that `_financials_ordered_tickers()` provides for fundamentals, so it gets its own ordering helper, added alongside `_financials_ordered_tickers()`/`_estimates_ordered_tickers()`:
+
+```python
+def _corporate_actions_ordered_tickers() -> list[str]:
+    """Same ordering as _financials_ordered_tickers(), keyed off
+    corporate_actions_attempted_at, covering equity + etf security types
+    (funds can split/pay dividends too, unlike mutual funds' NAV-based pricing)."""
+    rows = connection.fetchall(
+        """SELECT ticker
+           FROM securities
+           WHERE active = 1 AND security_type IN ('equity', 'etf')
+           ORDER BY (corporate_actions_attempted_at IS NOT NULL),
+                    corporate_actions_attempted_at ASC, ticker ASC"""
+    )
+    return [r["ticker"] for r in rows]
+```
+
+Then, add a new step after the fundamentals/estimates rotation (§23.3), following the same try/except + budget pattern:
+
+```python
+        # Corporate actions (splits/dividends) — equity + ETF tickers,
+        # oldest-corporate_actions_attempted_at-first, same budget as fundamentals
+        try:
+            from data import corporate_actions_ingestion
+            ca_tickers = _corporate_actions_ordered_tickers()
+            ca_result = corporate_actions_ingestion.refresh(ca_tickers, max_tickers=_FUNDAMENTALS_BUDGET)
+            logger.info("Corporate actions: updated=%d skipped=%d failed=%d",
+                        ca_result["updated"], ca_result["skipped"], len(ca_result["failed"]))
+        except Exception as exc:
+            job_status = "partial"
+            logger.exception("corporate_actions_ingestion.refresh failed: %s", exc)
+```
+
+Reuses `_FUNDAMENTALS_BUDGET` — no new budget constant needed.
+
+### 25.8 Dependencies
+
+None new — `yfinance` is already a dependency.

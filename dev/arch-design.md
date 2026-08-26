@@ -1,7 +1,7 @@
 # Architecture Design — Investment Tool
-> Version: 1.4 | Created: 2026-06-22 | Updated: 2026-08-25 | Status: Active
+> Version: 1.5 | Created: 2026-06-22 | Updated: 2026-08-25 | Status: Active
 > PRD: `pm/prd.md` (Phase 1: Security Master Foundation) | Roadmap: `pm/roadmap.md` v2.0
-> §1–10 cover the original screener pipeline (unchanged). §11 is the 2026-08-19 Phase 1 addendum. §12 is the 2026-08-20 full-universe coverage addendum. §13 is the 2026-08-25 news/sentiment addendum.
+> §1–10 cover the original screener pipeline (unchanged). §11 is the 2026-08-19 Phase 1 addendum. §12 is the 2026-08-20 full-universe coverage addendum. §13 is the 2026-08-25 news/sentiment addendum. §14 is the 2026-08-25 structural-gaps addendum (Phase 0.7).
 
 ---
 
@@ -768,4 +768,54 @@ jobs/
 ├── nightly.py                  # + new step: news_ingestion.refresh(sp500 tickers)
 db/
 ├── schema.sql                  # + news_headlines table
+```
+
+---
+
+## 14. Phase 0.7 Addendum (2026-08-25) — Structural Gaps: Security Profile, Corporate Actions, News Classification Depth
+
+Triggered by Cassia's request to review the security master and news tables "from a structure standpoint" — i.e. schema-level gaps (missing columns/tables), not population-percentage gaps (already covered by §12/§13). Nine candidate items were identified; one (a permanent identifier independent of ticker, via ISIN/CUSIP) was investigated and rejected — see ADR-21. The remaining eight, plus a new `corporate_actions` table, are in scope here.
+
+### 14.1 ADR-20 — Security profile fields sourced from the `.info` payload already fetched, zero new API calls
+
+**Decision:** Add `country`, `currency`, `beta`, `shares_outstanding`, `listed_date` to `securities`, and extend `dividend_rate` (already present, previously fund-only) to also populate for equities. All six are written inside the existing `_update_info_derived_fields()` in `data/financial_ingestion.py`, from the same `.info` dict already fetched for every ticker in the nightly fundamentals rotation.
+**Rationale:** Verified live (2026-08-25) that `.info` carries `country`, `currency`, `beta`, `sharesOutstanding`, and `firstTradeDateMilliseconds` (converted to `listed_date`) for AAPL. Same "zero new API calls" reasoning as ADR-14's `market_cap` decoupling — these fields ride an already-scheduled fetch instead of justifying a new one.
+**Consequences:** Same coverage ceiling as every other `.info`-derived field (only populates once a ticker is reached by the fundamentals rotation, oldest-first, budget-capped) — no faster than `sector`/`market_cap` filled in. `dividend_rate` now has two writers (`etf_info_ingestion.py` for funds, `financial_ingestion.py` for equities) but they operate on disjoint `security_type` sets, so no coalescing conflict is expected; write only when the value is present (never null out a good value on a transient miss), matching the `market_cap` pattern.
+
+### 14.2 ADR-21 — Permanent identifier (ISIN/CUSIP) investigated and rejected this round
+
+**Decision:** Do not add an `isin` or `cusip` column or any fetching pipeline for them in this phase.
+**Rationale:** `yf.Ticker(x).isin` was tested live against 8 well-known tickers. Only AAPL returned a real, checksum-valid ISIN (`US0378331005`, from which a valid CUSIP `037833100` can be derived — confirmed via the CUSIP mod-10 check-digit algorithm). MSFT, JPM, AMZN, TSLA, NVDA, and BRK-B all returned `"-"` (not found). GOOGL returned `CA02080M1005` — a Canadian-prefixed ISIN, which is wrong (Alphabet's real ISIN is `US02079K3059`), indicating a symbol-lookup collision rather than a missing-data gap. The call is also ~3x slower than `.info` (1.2s vs 0.44s), so it can't ride the existing per-ticker fetch the way ADR-20's fields do.
+**Consequences:** The underlying problem this would have solved — ticker renames/reuse breaking continuity across time (e.g. FB→META) — remains unaddressed. Revisit only if it causes an actual incident (a real rename event creating confusion), and only with a more reliable identifier source than yfinance's `.isin` lookup.
+
+### 14.3 ADR-22 — `corporate_actions` table scoped to splits + dividends; buybacks excluded
+
+**Decision:** New `corporate_actions` table stores stock splits and dividend payments only, sourced from `yf.Ticker(x).actions` (one call returns both as a dated DataFrame). Buyback announcements are explicitly out of scope.
+**Rationale:** Verified live that `.actions`/`.splits`/`.dividends` return real historical event data (confirmed against AAPL's known 2005/2014/2020 splits and recent quarterly dividends). No equivalent free data source exists for buyback announcements — consistent with ADR-12's no-paid-API stance, this isn't a data source the project will pay for just for this field.
+**Consequences:** A `corporate_actions_attempted_at` column on `securities` and a new `data/corporate_actions_ingestion.py` module reuse the exact oldest-first/budget-capped rotation pattern from `financial_ingestion.py` (ADR-15), scoped to equity + ETF tickers (not macro indices or mutual funds, which don't split/pay per-share dividends the same way). `INSERT OR IGNORE` on `(ticker, action_date, action_type)` keeps re-runs idempotent, matching every other ingestion module in this project.
+
+### 14.4 ADR-23 — `news_headlines` classification depth: `event_type`, `sentiment_score`, `dismissed`
+
+**Decision:** Extend the interactive classification workflow (ADR-18) with three additions: (1) `event_type TEXT`, validated against a 10-value enum (`earnings, guidance, ma, regulatory, litigation, management, analyst_rating, product, macro, other`); (2) `sentiment_score REAL`, a continuous companion to the existing 3-value `sentiment` label; (3) `dismissed INTEGER NOT NULL DEFAULT 0`, a separate boolean rather than a 4th sentiment value, set via a new `dismiss_headline(ticker, story_id)` function that skips sentiment/event_type entirely.
+**Rationale:** `event_type` and `sentiment_score` ride the same interactive classification pass Cassia already does under ADR-18 — no new workflow, just two more fields to fill in per headline. `dismissed` as a separate column (rather than folding "not relevant" into the sentiment enum) keeps `sentiment`/`sentiment_score` clean for any future trend computation (M1) that averages or slopes them — a 4th fake-sentiment value would force every future consumer to remember to filter it out.
+**Consequences:** `get_unclassified_headlines()` must exclude `dismissed=1` rows (`AND dismissed=0`) in addition to the existing `sentiment IS NULL` and recency-window filters — otherwise a dismissed headline would keep resurfacing in the review queue, defeating the point of dismissing it. `record_classification()`'s signature grows to include `event_type` and `sentiment_score`, both required alongside the existing `sentiment`/`relevance` params.
+
+### 14.5 Module structure
+
+```
+data/
+├── financial_ingestion.py       # MODIFIED — _update_info_derived_fields() also writes
+│                                 #   country/currency/beta/shares_outstanding/listed_date/
+│                                 #   dividend_rate (equities) from the already-fetched .info dict
+├── corporate_actions_ingestion.py  # NEW — fetches yf.Ticker(x).actions (splits + dividends),
+│                                 #   same oldest-first/attempted_at rotation as financial_ingestion.py
+├── news_ingestion.py             # MODIFIED — record_classification() gains event_type/sentiment_score;
+│                                 #   new dismiss_headline(); get_unclassified_headlines() excludes dismissed=1
+jobs/
+├── nightly.py                    # + new budget-capped step: corporate_actions_ingestion.refresh()
+db/
+├── schema.sql                    # + securities: country, currency, beta, shares_outstanding, listed_date,
+│                                 #   corporate_actions_attempted_at
+│                                 # + corporate_actions table
+│                                 # + news_headlines: event_type, sentiment_score, dismissed
 ```
