@@ -24,6 +24,10 @@ _FRED_BASE   = "https://api.stlouisfed.org/fred"
 _FRED_10YR   = "DGS10"
 _FRED_2YR    = "DGS2"
 
+# Upper bound on how old the latest on-or-before-as_of observation may be
+# before get_risk_free_rate() treats it as unavailable rather than "current".
+_MAX_RATE_STALENESS_DAYS = 30
+
 
 def bulk_load(years: int = 5) -> dict:
     """
@@ -56,6 +60,34 @@ def get_yield_curve(as_of_date: str) -> float | None:
     if long_rate is None or short_rate is None:
         return None
     return round(long_rate - short_rate, 4)
+
+
+def get_risk_free_rate(as_of_date: str = None) -> float | None:
+    """
+    Annualized short-term risk-free rate (decimal, e.g. 0.0425 = 4.25%) as
+    of as_of_date (today if not given), for use in Sharpe/Sortino ratios and
+    mean-variance optimization. Sourced from the same short-maturity series
+    get_yield_curve() already uses for its "short" leg — ^IRX (13-week
+    T-bill) via yfinance, or FRED's DGS2 if FRED_API_KEY is set. Returns
+    None if no data is available on or before as_of_date, or if the latest
+    available observation is more than _MAX_RATE_STALENESS_DAYS days older
+    than as_of_date (a stale rate is worse than an explicit "unavailable",
+    since callers would otherwise treat it as current).
+    """
+    as_of = as_of_date or date.today().isoformat()
+    series_short = _FRED_2YR if config.FRED_API_KEY else _YF_3MO
+    row = connection.fetchone(
+        """SELECT date, value FROM fred_data
+           WHERE series_id=? AND date<=? AND value IS NOT NULL
+           ORDER BY date DESC LIMIT 1""",
+        (series_short, as_of),
+    )
+    if row is None:
+        return None
+    staleness_days = (date.fromisoformat(as_of) - date.fromisoformat(row["date"])).days
+    if staleness_days > _MAX_RATE_STALENESS_DAYS:
+        return None
+    return round(row["value"] / 100, 4)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

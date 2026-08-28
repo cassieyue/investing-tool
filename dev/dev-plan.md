@@ -159,6 +159,43 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 
 ---
 
+## Decision Support — Portfolio Recommendation via Modern Portfolio Theory (2026-08-26 addendum, v2)
+
+> Scoped per `pm/prd.md`'s PRD Addendum (v2) and `dev/arch-design.md` §15 (ADR-24–31) / `dev/tech-spec.md` §26. **Runs in parallel with M1** — not blocked by it, and doesn't block it. Its dependencies (`prices`, `portfolio_positions`, `fred_data`) are already live. Scoped to Cassia's own account; parents' accounts are a separate, distinct roadmap item. Expanded from v1 (single-stock risk/sizing) into a full questionnaire → optimal-risky-portfolio → sizing flow, using the actual Treasury risk-free rate.
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| DS.1 | ✅ Adopt `portfolio/position_sizing.py` + `tests/unit/test_position_sizing.py` into git | S | git commit only | Done 2026-08-26 — 11 tests passing |
+| DS.2 | ✅ Add `get_risk_free_rate()` to `data/fred_ingestion.py` | S | `data/fred_ingestion.py` | Done 2026-08-26 — get_risk_free_rate() implemented |
+| DS.3 | ✅ Wire `fred_ingestion.fetch_latest()` into `jobs/nightly.py` | S | `jobs/nightly.py` | Done 2026-08-26 — 6 tests (2 new + 4 fixed) |
+| DS.4 | ✅ Unit tests for `get_risk_free_rate()` (new `test_fred_ingestion.py` — no existing coverage of this module) | S | `tests/unit/test_fred_ingestion.py` | Done 2026-08-26 — 5 tests passing |
+| DS.5 | ✅ Write `portfolio/risk_metrics.py` — `price_series()`, `_max_drawdown()`, `_beta_vs_benchmark()`, `_risk_free_rate()`, `compute_risk_profile()` | M | `portfolio/risk_metrics.py` | Done 2026-08-26 — risk_metrics.py implemented |
+| DS.6 | ✅ Add `compute_correlation()` and `check_concentration()` to `risk_metrics.py` | S | same file | Done 2026-08-26 — compute_correlation() and check_concentration() added |
+| DS.7 | ✅ Unit tests for `risk_metrics.py` — volatility/max-drawdown/beta/Sharpe/Sortino (incl. a non-zero risk-free rate) against hand-calculated reference values; insufficient-history returns `None`; correlation matches reference calc | M | `tests/unit/test_risk_metrics.py` | Done 2026-08-26 — 16 tests passing |
+| DS.8 | ✅ Write `portfolio/allocation_rules.py` — `recommend_split()` | S | `portfolio/allocation_rules.py` | Done 2026-08-26 — allocation_rules.py with recommend_split() |
+| DS.9 | ✅ Unit tests for `allocation_rules.py` — every risk-tolerance × horizon-band combination; invalid input raises; clamping at the edges | S | `tests/unit/test_allocation_rules.py` | Done 2026-08-26 — 6 tests passing |
+| DS.10 | ✅ Write `portfolio/optimizer.py` — `compute_optimal_risky_portfolio()` | L | `portfolio/optimizer.py` | Done 2026-08-26 — optimizer.py with compute_optimal_risky_portfolio() |
+| DS.11 | ✅ Unit tests for `optimizer.py` — 2-asset analytical-solution check; insufficient candidates → `None`; a zero-history candidate mixed with good ones doesn't wipe out the others (regression test); default `max_weight=1.0` allows full concentration into a clear best-Sharpe asset (not artificially capped); caller-supplied infeasible `max_weight` → `None` | M | `tests/unit/test_optimizer.py` | Done 2026-08-26 — 6 tests passing |
+| DS.12 | ✅ Write `portfolio/recommend.py` — `recommend_portfolio()` orchestrator | S | `portfolio/recommend.py` | Done 2026-08-26 — recommend.py orchestrator |
+| DS.13 | ✅ Unit tests for `recommend.py` — composition math (mock `allocation_rules`/`optimizer`); optimizer returns `None` → full risk-free fallback | S | `tests/unit/test_recommend.py` | Done 2026-08-26 — 5 tests passing |
+| DS.14 | ✅ Manual smoke test against live DB | S | none (manual verification) | Done 2026-08-26 — manual smoke test verified end-to-end against live DB |
+
+### Explicitly out of scope for this addendum
+- **Parents' accounts** — separate roadmap item, not folded in here
+- **Actually purchasing/tracking the risk-free portion** — reported as "cash/money market," not a specific bond/T-bill recommendation (fixed income remains out of scope per the original brief)
+- **Optimizing over more than the default 11-sector-ETF candidate set** — an override parameter exists (US-007), but widening the *default* is deferred until a smaller, deliberate candidate set (e.g. a future screener shortlist) exists
+- **Fundamental risk analysis** (valuation, leverage, earnings quality) — statistical/price-based risk only this round
+- **Brokerage integration, trade execution, tax-lot tracking** — unchanged from the original brief's non-goals
+- **Additional questionnaire inputs** beyond capital/risk tolerance/horizon (e.g. sector exclusions, ESG) — not v1
+- **Digest integration** — depends on `reports/digest.py` (Week 7) existing; ships as a standalone interactive module first
+
+### Decision Support exit criteria
+- `portfolio/position_sizing.py`, `risk_metrics.py`, `allocation_rules.py`, `optimizer.py`, `recommend.py` all committed with passing tests, plus the `fred_ingestion.py`/`jobs/nightly.py` changes
+- `fred_data` refreshes nightly (verified via `job_log`) — no longer silently stale
+- `recommend_portfolio()` verified against real price/yield data via manual smoke test (DS.14), producing a plausible risky/risk-free split and a specific per-sector-ETF dollar allocation
+
+---
+
 ## M1 — Working Pipeline
 
 ### Week 1 — Foundation

@@ -819,3 +819,77 @@ db/
 │                                 # + corporate_actions table
 │                                 # + news_headlines: event_type, sentiment_score, dismissed
 ```
+
+## 15. Decision Support Addendum (2026-08-26) — Portfolio Recommendation via Modern Portfolio Theory
+
+Scoped per `pm/prd.md`'s "PRD Addendum — Decision Support" (2026-08-26, v2). Runs in parallel with the Screener & Digest application phase (M1), not queued behind it — its dependencies (`prices`, `portfolio_positions`, `fred_data`) are all already live. Scoped to Cassia's own account; her parents' accounts remain a separate, distinct roadmap item, not folded into this one. Expanded from a single-stock risk/sizing tool (ADR-24–27, retained below) into a full questionnaire-driven portfolio recommendation (ADR-28–31, new) after Cassia asked for the bigger version, grounded in the two-fund separation theorem.
+
+### 15.1 ADR-24 — Adopt `portfolio/position_sizing.py` and its existing test suite as-is; no rewrite
+
+**Decision:** Formally commit the untracked `portfolio/position_sizing.py` (`build_allocation()`, `check_positions()`, `close_position()`) and `tests/unit/test_position_sizing.py` unchanged.
+**Rationale:** Both files already existed, untracked, from a prior independent attempt at this same problem (dated July, predating this project's active build phase — see PRD Problem Statement). Verified live 2026-08-26: all 11 existing tests pass as-is against the current schema, with zero code changes required. `portfolio_positions`'s columns (`target_weight`, `entry_price`, `shares`, `stop_loss_price`, `rebalance_band_pct`, `status`, etc.) already match the module's read/write patterns exactly.
+**Consequences:** Position sizing, stop-loss flagging, and rebalance-drift flagging (PRD FR-003/FR-004) require no new build work — only adoption. The only genuinely new code this initiative needs is the risk/return metrics module (ADR-25).
+
+### 15.2 ADR-25 — Statistical risk metrics computed directly via pandas/numpy from `prices`; no new dependency
+
+**Decision:** Volatility, max drawdown, beta vs. SPY, Sharpe, Sortino, and pairwise correlation are computed with plain pandas/numpy math in a new `portfolio/risk_metrics.py`. No TA/quant library (`empyrical`, `quantstats`, etc.) is added.
+**Rationale:** Only five well-defined formulas are needed, each a straightforward function of daily returns; `numpy`/`scipy` are already installed (verified 2026-08-26 — both ship as pandas dependencies already in use). A dedicated library would be overkill for this scope and adds a dependency for functionality this project can implement directly in ~80 lines. (`pandas-ta` remains a separate, still-needed dependency for `signals/security_trend.py`'s MA/RSI/MACD — Week 4 — unaffected by this decision.)
+**Consequences:** Formulas must be tested against hand-calculated reference values (see `dev/tech-spec.md` §26.5) since there's no library to trust them against. Sharpe/Sortino use the actual risk-free rate (ADR-30), not a placeholder — superseded from this ADR's original 0%-placeholder consequence once the recommendation feature (ADR-28) made a real rate a hard requirement rather than a nice-to-have.
+
+### 15.3 ADR-26 — Interactive-only access; no automated job or digest wiring in this round
+
+**Decision:** `risk_metrics.py` and `position_sizing.py` are called directly (e.g. from a Claude Code session) — not wired into `jobs/nightly.py` or any scheduled job. No automated writes beyond `build_allocation()`'s explicit, manually-triggered call.
+**Rationale:** Mirrors ADR-18's interactive-not-automated pattern for news classification — sizing and committing a position is inherently a human-judgment step, not something that should run unattended. Digest integration (PRD FR-007) is explicitly deferred until `reports/digest.py` (Week 7) exists.
+**Consequences:** No new `jobs/` file, no new `job_log` entries, no staleness/health-check monitoring needed — this feature has no scheduled cadence to go stale.
+
+### 15.4 ADR-27 — 60-trading-day minimum history; explicit `None` instead of a number computed on too little data
+
+**Decision:** Any metric (`compute_risk_profile()`, `compute_correlation()`, the internal beta helper) that would be computed on fewer than 60 aligned trading days returns `None` — for `compute_risk_profile()`, the whole result is `None`; for `compute_correlation()`, only that ticker's entry in the result dict is `None`.
+**Rationale:** Consistent with the skip-logic pattern already planned for `signals/security_trend.py` (`dev/dev-plan.md` Week 4.1) — a volatility or beta figure computed on 10 days of data is misleading, not just imprecise, and a decision-support tool showing a falsely-confident number is worse than showing nothing.
+**Consequences:** Callers (interactive sessions, and eventually the digest) must handle `None` gracefully in display logic — documented in every function's docstring, not left implicit.
+
+### 15.5 ADR-28 — Two-fund separation theorem as the explicit architecture: one optimal risky portfolio, a rules-based investor-specific split
+
+**Decision:** The recommendation is built from two independent layers: (1) a single "optimal risky portfolio" — the max-Sharpe (tangency) portfolio over a candidate set, computed once per candidate-set/date, identical for every investor; (2) a rules-based lookup (`portfolio/allocation_rules.py`) mapping risk tolerance + horizon to the *fraction* of capital split between that risky portfolio and the risk-free asset. Layer 2 never changes layer 1's composition.
+**Rationale:** This is the literal two-fund separation theorem from Modern Portfolio Theory, not an approximation — risk tolerance is a preference question (which optimization can't answer for someone), while "what's the best available risky portfolio" is an optimization question (which a rules table shouldn't try to answer). Keeping them as two independent modules mirrors that theoretical separation directly, and keeps each piece independently testable.
+**Consequences:** `portfolio/recommend.py` is a thin orchestrator over `allocation_rules.py` (the split) and `optimizer.py` (the risky portfolio) — it contains no risk/optimization logic of its own, only composition. Any future addition of more candidate sets, more risk-tolerance buckets, or a different optimization objective is isolated to one layer without touching the other.
+
+### 15.6 ADR-29 — Optimizer solved via `scipy.optimize`, long-only, no default position cap; default candidate set is the 11 sector ETFs
+
+**Decision:** The optimal risky portfolio is computed by maximizing Sharpe ratio via `scipy.optimize.minimize` (SLSQP), subject to weights summing to 1 and long-only (`0 ≤ w ≤ max_weight`), with `max_weight` defaulting to `1.0` — i.e. no cap beyond long-only by default. The candidate set defaults to `config.SECTOR_ETFS`'s 11 sector ETFs, with an explicit override parameter for a caller-supplied list.
+**Rationale:** `scipy` is already installed — no new dependency (a `cvxpy`-style dedicated convex-optimization library was considered and rejected as unnecessary for a problem this small). A per-position cap (originally proposed at 0.35, as a guardrail against mean-variance optimization's known sensitivity to estimation error in returns/covariances — the "error-maximizing" critique) was explicitly rejected by Cassia in favor of letting the optimizer's output stand unconstrained: "let the math decide." The `max_weight` parameter is retained (not removed) so a cap can still be applied by an explicit caller — the *default* is simply no cap.
+**Consequences:** With 11 correlated sector ETFs and roughly a year of daily history, the unconstrained optimizer can legitimately concentrate heavily into one or two sectors if that's what the estimated inputs favor — including, in principle, a 100%-single-ETF result. This is accepted as the intended behavior, not a bug: the recommendation reflects what the math says is optimal given the data, full stop. Optimizing over the full ~11,000-ticker security master remains out of scope until a smaller, deliberate candidate set exists (PRD Non-Goals) — that constraint is about optimizer *stability at scale*, not about limiting concentration, which is now explicitly not guarded against. If fewer than 2 candidates have sufficient aligned price history, the optimizer returns `None` and the recommendation falls back to 100% risk-free rather than erroring.
+
+### 15.7 ADR-30 — Real risk-free rate from `data/fred_ingestion.py`'s existing short-rate series
+
+**Decision:** A new `get_risk_free_rate(as_of_date)` function in `data/fred_ingestion.py` returns the latest short-term rate (as of a date) as a decimal, reusing the exact series selection `get_yield_curve()` already uses for its "short" leg (`^IRX` via yfinance, or FRED's `DGS2` if `FRED_API_KEY` is set) — no new data source, no new ingestion code. Used by both `risk_metrics.py` (Sharpe/Sortino) and `optimizer.py` (the tangency-portfolio calculation itself, not just its Sharpe reporting).
+**Rationale:** `fred_data` already carries this data; the only gap was a read function. Reusing `get_yield_curve()`'s exact series choice (rather than adding a new FRED series like `DTB3`, the textbook-precise 3-month bill under the FRED path) keeps this to zero new ingestion — accepted as a pragmatic v1 tradeoff (see PRD Dependencies & Risks; `^IRX`, the default no-FRED-key path, *is* already a true 3-month bill, so this mismatch only affects the optional `FRED_API_KEY` path).
+**Consequences:** If no rate is available at all (empty `fred_data`), `get_risk_free_rate()` returns `None`, and callers fall back to `0.0` with a logged warning rather than failing — consistent with this project's general degrade-gracefully-don't-crash discipline.
+
+### 15.8 ADR-31 — Fix a discovered automation gap: wire `fred_ingestion.fetch_latest()` into `jobs/nightly.py`
+
+**Decision:** Add a new, unbudgeted (cheap, ticker-count-independent) step to `jobs/nightly.py` that calls `fred_ingestion.fetch_latest()`, wrapped in the same try/except-sets-partial pattern as every other nightly step.
+**Rationale:** Discovered while scoping this feature: `fred_ingestion` is currently called only once, from `setup.py`'s one-time bulk load — never from any recurring job. `fred_data` has been silently stale ever since (same class of gap as the Phase 1 PRD's 6-week nightly-automation outage). A "real" risk-free rate used in Sharpe ratios and portfolio optimization is only meaningful if it's actually current — this fix is a hard prerequisite for ADR-30 to deliver what it promises, not optional polish.
+**Consequences:** One more small step in `jobs/nightly.py`; no new budget constant needed (the fetch is two small series, not a per-ticker rotation). `signals/macro_regime.py` (which also reads yield-curve data, per its F1/spread factors) benefits from the same freshness fix as a side effect, though it isn't itself wired into any job yet (a separate, pre-existing gap, out of scope here).
+
+### 15.9 Module structure
+
+```
+portfolio/
+├── position_sizing.py       # ADOPTED AS-IS — build_allocation(), check_positions(),
+│                             #   close_position() — currently untracked, zero changes needed
+├── risk_metrics.py           # NEW — compute_risk_profile(), compute_correlation(),
+│                             #   check_concentration() — read-only, no writes; now uses
+│                             #   the real risk-free rate (ADR-30) instead of a placeholder
+├── allocation_rules.py       # NEW — recommend_split(risk_tolerance, horizon_years) -> float
+│                             #   rules-based risky/risk-free split (ADR-28)
+├── optimizer.py              # NEW — compute_optimal_risky_portfolio() — the tangency
+│                             #   portfolio via scipy.optimize (ADR-29)
+├── recommend.py              # NEW — recommend_portfolio() orchestrator, ties together
+│                             #   allocation_rules + optimizer + position sizing (ADR-28)
+data/
+├── fred_ingestion.py          # MODIFIED — + get_risk_free_rate() (ADR-30)
+jobs/
+├── nightly.py                 # MODIFIED — + fred_ingestion.fetch_latest() step (ADR-31)
+```
+No changes to `db/schema.sql` or `db/connection.py` — this addendum is read/compute logic over data that already exists, plus one small fix to an existing ingestion job's wiring.
