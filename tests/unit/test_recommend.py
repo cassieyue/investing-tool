@@ -7,6 +7,17 @@ from unittest.mock import patch
 
 import pytest
 
+import config
+from db import connection
+
+
+@pytest.fixture
+def tmp_db(tmp_path):
+    db_path = tmp_path / "test_research.db"
+    connection.init_schema(db_path=str(db_path))
+    with patch.object(config, "DB_PATH", str(db_path)):
+        yield str(db_path)
+
 
 def test_recommend_portfolio_composes_split_and_optimizer_correctly():
     import portfolio.recommend as mod
@@ -97,3 +108,60 @@ def test_recommend_portfolio_passes_max_weight_through():
 
     call_kwargs = mock_opt.compute_optimal_risky_portfolio.call_args.kwargs
     assert call_kwargs["max_weight"] == 0.4
+
+
+def test_recommend_portfolio_falls_back_to_saved_profile_when_args_omitted(tmp_db):
+    import portfolio.recommend as mod
+    from portfolio import investor_profile
+
+    investor_profile.save_profile(20_000, "aggressive", 15)
+
+    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
+         patch("portfolio.recommend.optimizer") as mock_opt:
+        mock_rules.recommend_split.return_value = 0.9
+        mock_opt.compute_optimal_risky_portfolio.return_value = None
+
+        result = mod.recommend_portfolio()
+
+    mock_rules.recommend_split.assert_called_once_with("aggressive", 15)
+    assert result["risk_free_capital"] == pytest.approx(20_000.0)
+
+
+def test_recommend_portfolio_explicit_args_override_saved_profile(tmp_db):
+    import portfolio.recommend as mod
+    from portfolio import investor_profile
+
+    investor_profile.save_profile(20_000, "aggressive", 15)
+
+    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
+         patch("portfolio.recommend.optimizer") as mock_opt:
+        mock_rules.recommend_split.return_value = 0.3
+        mock_opt.compute_optimal_risky_portfolio.return_value = None
+
+        result = mod.recommend_portfolio(5_000, "conservative", 3)
+
+    mock_rules.recommend_split.assert_called_once_with("conservative", 3)
+    assert result["risk_free_capital"] == pytest.approx(5_000.0)
+
+
+def test_recommend_portfolio_uses_named_profile(tmp_db):
+    import portfolio.recommend as mod
+    from portfolio import investor_profile
+
+    investor_profile.save_profile(1_000, "conservative", 2, name="speculative_test")
+
+    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
+         patch("portfolio.recommend.optimizer") as mock_opt:
+        mock_rules.recommend_split.return_value = 0.2
+        mock_opt.compute_optimal_risky_portfolio.return_value = None
+
+        mod.recommend_portfolio(profile_name="speculative_test")
+
+    mock_rules.recommend_split.assert_called_once_with("conservative", 2)
+
+
+def test_recommend_portfolio_raises_when_no_profile_and_args_missing(tmp_db):
+    import portfolio.recommend as mod
+
+    with pytest.raises(ValueError, match="No saved investor profile"):
+        mod.recommend_portfolio()

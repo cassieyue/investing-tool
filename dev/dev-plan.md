@@ -194,6 +194,14 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 - `fred_data` refreshes nightly (verified via `job_log`) — no longer silently stale
 - `recommend_portfolio()` verified against real price/yield data via manual smoke test (DS.14), producing a plausible risky/risk-free split and a specific per-sector-ETF dollar allocation
 
+### DS.15 — follow-up (2026-08-28): persist the questionnaire answers
+
+> Cassia noticed `recommend_portfolio()`'s inputs (capital, risk tolerance, horizon) were never saved anywhere — every call required re-answering the same questions. Small, standalone addition; doesn't touch DS.1–DS.14's design.
+
+| # | Task | Size | Output | Notes |
+|---|------|------|--------|-------|
+| DS.15 | ✅ Add `investor_profile` table + `portfolio/investor_profile.py` (`save_profile()`/`get_profile()`); `recommend_portfolio()`'s capital/risk_tolerance/horizon_years now default to `None` and fall back to a saved profile (`profile_name="default"`) | S | `db/schema.sql`, `portfolio/investor_profile.py`, `portfolio/recommend.py` | Done 2026-08-28 — 11 new tests (7 `investor_profile`, 4 `recommend` fallback cases), 244/244 full suite passing |
+
 ---
 
 ## M1 — Working Pipeline

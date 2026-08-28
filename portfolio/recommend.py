@@ -8,6 +8,11 @@ positions, pass the returned weights and risky_capital to
 position_sizing.build_allocation() explicitly, a separate, deliberate step.
 This module never writes to portfolio_positions.
 
+capital/risk_tolerance/horizon_years are all optional — if any is omitted,
+it's filled in from a saved investor_profile.py profile (default name
+"default"). Save one first via investor_profile.save_profile(...) so you
+don't have to re-answer the same questions every time.
+
 Caution for callers doing that hand-off — two pre-existing quirks in
 position_sizing.py (not touched here) that are easy to trip over:
   (a) build_allocation() does INSERT OR REPLACE keyed on
@@ -23,18 +28,19 @@ position_sizing.py (not touched here) that are easy to trip over:
 from datetime import date
 
 import config
-from portfolio import allocation_rules, optimizer
+from portfolio import allocation_rules, investor_profile, optimizer
 
 _DEFAULT_CANDIDATES = list(config.SECTOR_ETFS.values())  # 11 sector ETFs
 
 
 def recommend_portfolio(
-    capital: float,
-    risk_tolerance: str,
-    horizon_years: int,
+    capital: float = None,
+    risk_tolerance: str = None,
+    horizon_years: int = None,
     candidate_tickers: list[str] = None,
     as_of_date: str = None,
     max_weight: float = 1.0,
+    profile_name: str = "default",
 ) -> dict:
     """
     Returns:
@@ -47,7 +53,27 @@ def recommend_portfolio(
     risky_portfolio is None if the optimizer couldn't find a valid solution
     — in that case positions is [] and the full capital amount is reported
     as risk_free_capital.
+
+    capital/risk_tolerance/horizon_years default to None; any that are None
+    are filled in from investor_profile.get_profile(profile_name). Raises
+    ValueError if any are still missing after that (no saved profile and
+    not all three were passed explicitly).
     """
+    if capital is None or risk_tolerance is None or horizon_years is None:
+        profile = investor_profile.get_profile(profile_name)
+        if profile is None:
+            raise ValueError(
+                f"No saved investor profile named {profile_name!r}, and "
+                "capital/risk_tolerance/horizon_years were not all provided — "
+                "call investor_profile.save_profile() first, or pass all three explicitly."
+            )
+        if capital is None:
+            capital = profile["capital"]
+        if risk_tolerance is None:
+            risk_tolerance = profile["risk_tolerance"]
+        if horizon_years is None:
+            horizon_years = profile["horizon_years"]
+
     as_of = as_of_date or date.today().isoformat()
     candidates = candidate_tickers or _DEFAULT_CANDIDATES
 
