@@ -252,9 +252,9 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 4.1 | Write `signals/security_trend.py` — `compute_batch` | L | `signals/security_trend.py` | MA/RSI/MACD via pandas-ta; RS vs sector; skip logic for < 60 days; ETF handling |
+| 4.1 | Write `signals/security_trend.py` — `compute_batch` | L | `signals/security_trend.py` | MA/RSI/MACD via plain pandas (rolling/ewm, no pandas-ta — see arch-design.md ADR-32); RS vs sector; skip logic for < 60 days; ETF handling |
 | 4.2 | Add security trend to `jobs/nightly.py` | S | update `jobs/nightly.py` | Called after price update completes |
-| 4.3 | Unit tests — MA flags, RSI, MACD signal derivation | M | `tests/unit/test_security_trend.py` | Compare pandas-ta output to known reference values for a synthetic price series |
+| 4.3 | Unit tests — MA flags, RSI, MACD signal derivation | M | `tests/unit/test_security_trend.py` | Verify against independently hand-calculated/derived reference values for a synthetic price series (not pandas-ta output — it can't run in this environment) |
 | 4.4 | Build fixture dataset | S | `tests/fixtures/` | 10 S&P 500 tickers, 1yr daily prices as CSV; SQL insert scripts; 4 quarters financials |
 
 **Week 4 exit criteria**: Running `nightly.py` on fixture data populates `security_trend` for all 10 fixture tickers with no errors.
@@ -385,7 +385,7 @@ Everything from Week 8 onward (backtesting, tracking) is off the critical path �
 | Dependency | Risk | Mitigation |
 |------------|------|-----------|
 | FMP free tier (250 req/day) | Financial refresh for 500 tickers needs ~1,500 calls | Refresh only stale tickers (last report > 90 days); or upgrade to FMP Starter |
-| pandas-ta correctness | RSI/MACD values may diverge from reference implementations | Unit tests compare outputs to known reference values (task 4.3) |
+| Plain-pandas indicator correctness (ADR-32; `pandas-ta` dropped — uninstallable on Python 3.14) | Hand-rolled RSI/MACD (rolling/ewm) may diverge from standard implementations if formula is wrong | Unit tests compare outputs to independently hand-calculated/derived reference values (task 4.3) |
 | weasyprint system libs | PDF rendering requires libpango + libcairo on macOS/Linux | Document in setup instructions; MD + HTML work without it |
 | yfinance stability | Unofficial API can break on Yahoo changes | FMP fallback per NF-08; fixture-based tests not affected |
 | MCP server not running | Claude Code tools unavailable if server is down | Document one-line start command in `mcp_server/README.md`; consider launchd/systemd auto-start |

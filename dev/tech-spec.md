@@ -321,22 +321,29 @@ For each ticker:
   1. Load last 210 trading days of adj_close from prices
      (210 ensures 200MA has enough data; MACD needs ~35 for warmup)
 
-  2. MA structure (pandas-ta):
-     df['ma50']  = ta.sma(df['adj_close'], length=50)
-     df['ma200'] = ta.sma(df['adj_close'], length=200)
+  2. MA structure (plain pandas — see §16/ADR-32 in arch-design.md):
+     df['ma50']  = df['adj_close'].rolling(window=50).mean()
+     df['ma200'] = df['adj_close'].rolling(window=200).mean()
      above_50ma  = bool(latest_close > df['ma50'].iloc[-1])
      above_200ma = bool(latest_close > df['ma200'].iloc[-1])
      ma_alignment = bool(df['ma50'].iloc[-1] > df['ma200'].iloc[-1])
 
-  3. RSI (pandas-ta):
-     df['rsi'] = ta.rsi(df['adj_close'], length=14)
+  3. RSI (plain pandas, Wilder's smoothing):
+     delta = df['adj_close'].diff()
+     gain = delta.where(delta > 0, 0.0)
+     loss = -delta.where(delta < 0, 0.0)
+     avg_gain = gain.ewm(alpha=1/14, min_periods=14, adjust=False).mean()
+     avg_loss = loss.ewm(alpha=1/14, min_periods=14, adjust=False).mean()
+     rs = avg_gain / avg_loss
+     df['rsi'] = 100 - (100 / (1 + rs))
      rsi = round(df['rsi'].iloc[-1], 2)
 
-  4. MACD (pandas-ta):
-     macd_df = ta.macd(df['adj_close'], fast=12, slow=26, signal=9)
-     macd_line   = macd_df['MACD_12_26_9'].iloc[-1]
-     signal_line = macd_df['MACDs_12_26_9'].iloc[-1]
-     macd_signal = 'bullish' if macd_line > signal_line else 'bearish'
+  4. MACD (plain pandas, dual EMA — adjust=False, not pandas' default adjust=True):
+     ema_fast = df['adj_close'].ewm(span=12, adjust=False).mean()
+     ema_slow = df['adj_close'].ewm(span=26, adjust=False).mean()
+     macd_line   = ema_fast - ema_slow
+     signal_line = macd_line.ewm(span=9, adjust=False).mean()
+     macd_signal = 'bullish' if macd_line.iloc[-1] > signal_line.iloc[-1] else 'bearish'
 
   5. RS vs sector ETF:
      sector = securities.sector for this ticker
@@ -844,8 +851,8 @@ python setup.py [--universe sp500] [--years 5]
 # requirements.txt
 anthropic>=0.28        # Claude API — async client
 yfinance>=0.2.40       # Price data primary source
-pandas>=2.0
-pandas-ta>=0.3.14b     # RSI, MACD, SMA
+pandas>=2.0            # RSI/MACD/SMA implemented directly (rolling/ewm) — see §8, arch-design.md ADR-32.
+                       # pandas-ta cannot install on Python 3.14 (transitive numba constraint <3.14); dropped, no replacement lib added.
 requests>=2.31         # FMP + FRED HTTP calls
 pyyaml>=6.0            # Screener profile configs
 jinja2>=3.1            # Digest templating
