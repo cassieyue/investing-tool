@@ -138,14 +138,14 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 0.7.1 | ⬜ Add `securities` columns: `country`, `currency`, `beta`, `shares_outstanding`, `listed_date`, `corporate_actions_attempted_at` | S | `db/schema.sql`, `db/connection.py` | Per §25.1. Via `_COLUMN_MIGRATIONS`, idempotent `ALTER TABLE` |
-| 0.7.2 | ⬜ Add `corporate_actions` table | S | `db/schema.sql` | Per §25.2. PRIMARY KEY (ticker, action_date, action_type) |
-| 0.7.3 | ⬜ Add `news_headlines` columns: `event_type`, `sentiment_score`, `dismissed` | S | `db/schema.sql`, `db/connection.py` | Per §25.3 |
-| 0.7.4 | ⬜ Extend `_update_info_derived_fields()` to write `country`/`currency`/`beta`/`shares_outstanding`/`dividend_rate`(equities)/`listed_date` | M | `data/financial_ingestion.py` | Per §25.4. Zero new API calls — all sourced from the `.info` dict already fetched |
-| 0.7.5 | ⬜ Write `data/corporate_actions_ingestion.py` — `refresh()` | M | `data/corporate_actions_ingestion.py` | Per §25.5. Splits + dividends only, buybacks out of scope (ADR-22) |
-| 0.7.6 | ⬜ Add `_corporate_actions_ordered_tickers()` and wire `corporate_actions_ingestion.refresh()` into `jobs/nightly.py` | S | `jobs/nightly.py` | Per §25.7. Reuses `_FUNDAMENTALS_BUDGET` |
-| 0.7.7 | ⬜ Extend `data/news_ingestion.py` — `record_classification()` gains `event_type`/`sentiment_score`; add `dismiss_headline()`; `get_unclassified_headlines()` excludes `dismissed=1` | M | `data/news_ingestion.py` | Per §25.6 |
-| 0.7.8 | ⬜ Unit tests for all of the above | M | `tests/unit/test_financial_ingestion.py`, `tests/unit/test_corporate_actions_ingestion.py` (new), `tests/unit/test_news_ingestion.py` | Follow the established `tmp_db` + mocked-`yf` pattern |
+| 0.7.1 | ✅ Add `securities` columns: `country`, `currency`, `beta`, `shares_outstanding`, `listed_date`, `corporate_actions_attempted_at` | S | `db/schema.sql`, `db/connection.py` | Done 2026-08-25 — manual schema verification |
+| 0.7.2 | ✅ Add `corporate_actions` table | S | `db/schema.sql` | Done 2026-08-25 — manual schema verification |
+| 0.7.3 | ✅ Add `news_headlines` columns: `event_type`, `sentiment_score`, `dismissed` | S | `db/schema.sql`, `db/connection.py` | Done 2026-08-25 — manual schema verification |
+| 0.7.4 | ✅ Extend `_update_info_derived_fields()` to write `country`/`currency`/`beta`/`shares_outstanding`/`dividend_rate`(equities)/`listed_date` | M | `data/financial_ingestion.py` | Done 2026-08-25 — 6 tests passing |
+| 0.7.5 | ✅ Write `data/corporate_actions_ingestion.py` — `refresh()` | M | `data/corporate_actions_ingestion.py` | Done 2026-08-25 — 7 tests passing |
+| 0.7.6 | ✅ Add `_corporate_actions_ordered_tickers()` and wire `corporate_actions_ingestion.refresh()` into `jobs/nightly.py` | S | `jobs/nightly.py` | Done 2026-08-25 — 4 new + 4 existing tests passing |
+| 0.7.7 | ✅ Extend `data/news_ingestion.py` — `record_classification()` gains `event_type`/`sentiment_score`; add `dismiss_headline()`; `get_unclassified_headlines()` excludes `dismissed=1` | M | `data/news_ingestion.py` | Done 2026-08-25 — 4 new + 3 existing tests passing |
+| 0.7.8 | ✅ Unit tests for all of the above | M | `tests/unit/test_financial_ingestion.py`, `tests/unit/test_corporate_actions_ingestion.py` (new), `tests/unit/test_news_ingestion.py` | Done 2026-08-25 — test coverage folded into 0.7.4–0.7.7 |
 
 ### Explicitly out of scope for Phase 0.7
 - **Permanent identifier (ISIN/CUSIP)** — investigated and rejected this round (ADR-21). yfinance's `.isin` lookup was wrong or missing for 7 of 8 mega-cap tickers tested live (only AAPL returned a valid ISIN; GOOGL returned a mismatched Canadian-prefixed ISIN). Revisit only with a more reliable data source, if a real ticker-rename incident ever makes it worth solving.

@@ -1,16 +1,18 @@
 """
 Nightly job — runs after market close (scheduled 6:30 PM ET Mon–Fri).
 1. Incremental price update for all active securities
-2. Yield curve / risk-free rate refresh (Task 3 — feeds signals/macro_regime.py's
+2. Yield curve / risk-free rate refresh (feeds signals/macro_regime.py's
    factors and portfolio/risk_metrics.py + portfolio/optimizer.py's risk-free rate)
 3. Fundamentals + estimates rotation — full equity universe, oldest-first,
    budget-capped per run (Phase 0.5 — replaces the old Monday-only sp500 call)
-4. News headline ingestion — sp500 + curated sector/macro/index/global-index
+4. Corporate actions (splits/dividends) rotation — equity + ETF universe,
+   oldest-first, budget-capped per run (Phase 0.7)
+5. News headline ingestion — sp500 + curated sector/macro/index/global-index
    tickers (Phase 0.6, widened 2026-08-25 to cover market-wide and
    sector-level news, not just company-specific); classification is
    interactive, not automated, and happens outside this job
-5. Daily security trend signals
-6. Gap detection (runs inside price incremental update)
+6. Daily security trend signals
+7. Gap detection (runs inside price incremental update)
 Logs all activity to job_log table.
 """
 import argparse
@@ -28,7 +30,7 @@ logger = logging.getLogger("nightly")
 
 import config
 from db import connection
-from data import price_ingestion, security_master, financial_ingestion, estimates_ingestion, news_ingestion, fred_ingestion
+from data import price_ingestion, security_master, financial_ingestion, estimates_ingestion, news_ingestion, corporate_actions_ingestion, fred_ingestion
 
 _FUNDAMENTALS_BUDGET = 350  # starting point — tune against observed yfinance throughput
 
@@ -58,6 +60,21 @@ def _estimates_ordered_tickers() -> list[str]:
            FROM securities
            WHERE active = 1 AND security_type = 'equity'
            ORDER BY (estimates_attempted_at IS NOT NULL), estimates_attempted_at ASC, ticker ASC"""
+    )
+    return [r["ticker"] for r in rows]
+
+
+def _corporate_actions_ordered_tickers() -> list[str]:
+    """Same ordering as _financials_ordered_tickers(), keyed off
+    corporate_actions_attempted_at, covering equity + etf security types
+    (funds can split/pay dividends too, unlike mutual funds' NAV-based pricing)."""
+    rows = connection.fetchall(
+        """SELECT ticker
+           FROM securities
+           WHERE active = 1 AND security_type IN ('equity', 'etf')
+                 AND ticker NOT LIKE '^%'
+           ORDER BY (corporate_actions_attempted_at IS NOT NULL),
+                    corporate_actions_attempted_at ASC, ticker ASC"""
     )
     return [r["ticker"] for r in rows]
 
@@ -141,7 +158,22 @@ def run(as_of_date: str = None) -> None:
             job_status = "partial"
             logger.exception("estimates_ingestion.refresh failed: %s", exc)
 
-        # 5. News headline ingestion — sp500 (company-specific) plus curated
+        # 5. Corporate actions (splits/dividends) — equity + ETF tickers,
+        #    oldest-corporate_actions_attempted_at-first, same budget as fundamentals
+        try:
+            ca_tickers = _corporate_actions_ordered_tickers()
+            ca_result = corporate_actions_ingestion.refresh(ca_tickers, max_tickers=_FUNDAMENTALS_BUDGET)
+            rows_processed += ca_result["updated"]
+            logger.info(
+                "Corporate actions: updated=%d skipped=%d failed=%d budget_hit=%s",
+                ca_result["updated"], ca_result["skipped"],
+                len(ca_result["failed"]), ca_result["budget_hit"],
+            )
+        except Exception as exc:
+            job_status = "partial"
+            logger.exception("corporate_actions_ingestion.refresh failed: %s", exc)
+
+        # 6. News headline ingestion — sp500 (company-specific) plus curated
         #    sector ETFs, macro instruments, index benchmarks, and global
         #    indices (sector/market-wide news) — same news_ingestion.refresh()
         #    used identically for all of them, just a wider ticker list.
@@ -162,7 +194,7 @@ def run(as_of_date: str = None) -> None:
             job_status = "partial"
             logger.exception("news_ingestion.refresh failed: %s", exc)
 
-        # 6. Security trend signals
+        # 7. Security trend signals
         logger.info("Computing daily security trend signals...")
         try:
             from signals import security_trend

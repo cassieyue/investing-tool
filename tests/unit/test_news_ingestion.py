@@ -288,7 +288,7 @@ def test_get_unclassified_headlines_max_age_days_is_configurable(tmp_db):
     assert result[0]["story_id"] == "s1"
 
 
-def test_record_classification_writes_sentiment_relevance_and_timestamp(tmp_db):
+def test_record_classification_writes_sentiment_relevance_event_type_score_and_timestamp(tmp_db):
     import data.news_ingestion as mod
     _seed_security(tmp_db, "AAPL")
     connection.execute(
@@ -297,14 +297,17 @@ def test_record_classification_writes_sentiment_relevance_and_timestamp(tmp_db):
         db_path=tmp_db,
     )
 
-    mod.record_classification("AAPL", "s1", "positive", 0.85)
+    mod.record_classification("AAPL", "s1", "positive", 0.85, "earnings", 0.6)
 
     row = connection.fetchone(
-        "SELECT sentiment, relevance, classified_at FROM news_headlines WHERE ticker='AAPL' AND story_id='s1'",
+        """SELECT sentiment, relevance, event_type, sentiment_score, classified_at
+           FROM news_headlines WHERE ticker='AAPL' AND story_id='s1'""",
         db_path=tmp_db,
     )
     assert row["sentiment"] == "positive"
     assert row["relevance"] == pytest.approx(0.85)
+    assert row["event_type"] == "earnings"
+    assert row["sentiment_score"] == pytest.approx(0.6)
     assert row["classified_at"] is not None
 
 
@@ -318,13 +321,53 @@ def test_record_classification_rejects_invalid_sentiment(tmp_db):
     )
 
     with pytest.raises(ValueError, match="sentiment"):
-        mod.record_classification("AAPL", "s1", "bullish", 0.5)
+        mod.record_classification("AAPL", "s1", "bullish", 0.5, "earnings", 0.3)
 
     row = connection.fetchone(
         "SELECT sentiment FROM news_headlines WHERE ticker='AAPL' AND story_id='s1'",
         db_path=tmp_db,
     )
     assert row["sentiment"] is None
+
+
+def test_record_classification_rejects_invalid_event_type(tmp_db):
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 's1', 'Some story', '2026-08-20T00:00:00Z', '2026-08-24')""",
+        db_path=tmp_db,
+    )
+
+    with pytest.raises(ValueError, match="event_type"):
+        mod.record_classification("AAPL", "s1", "positive", 0.5, "rumor", 0.3)
+
+    row = connection.fetchone(
+        "SELECT event_type FROM news_headlines WHERE ticker='AAPL' AND story_id='s1'",
+        db_path=tmp_db,
+    )
+    assert row["event_type"] is None
+
+
+def test_record_classification_rejects_out_of_range_sentiment_score(tmp_db):
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 's1', 'Some story', '2026-08-20T00:00:00Z', '2026-08-24')""",
+        db_path=tmp_db,
+    )
+
+    with pytest.raises(ValueError, match="sentiment_score"):
+        mod.record_classification("AAPL", "s1", "positive", 0.5, "earnings", 1.5)
+    with pytest.raises(ValueError, match="sentiment_score"):
+        mod.record_classification("AAPL", "s1", "positive", 0.5, "earnings", -1.5)
+
+    row = connection.fetchone(
+        "SELECT sentiment_score FROM news_headlines WHERE ticker='AAPL' AND story_id='s1'",
+        db_path=tmp_db,
+    )
+    assert row["sentiment_score"] is None
 
 
 def test_record_classification_rejects_out_of_range_relevance(tmp_db):
@@ -337,9 +380,9 @@ def test_record_classification_rejects_out_of_range_relevance(tmp_db):
     )
 
     with pytest.raises(ValueError, match="relevance"):
-        mod.record_classification("AAPL", "s1", "positive", 1.5)
+        mod.record_classification("AAPL", "s1", "positive", 1.5, "earnings", 0.3)
     with pytest.raises(ValueError, match="relevance"):
-        mod.record_classification("AAPL", "s1", "positive", -0.1)
+        mod.record_classification("AAPL", "s1", "positive", -0.1, "earnings", 0.3)
 
     row = connection.fetchone(
         "SELECT sentiment, relevance, classified_at FROM news_headlines WHERE ticker='AAPL' AND story_id='s1'",
@@ -348,6 +391,49 @@ def test_record_classification_rejects_out_of_range_relevance(tmp_db):
     assert row["relevance"] is None
     assert row["sentiment"] is None
     assert row["classified_at"] is None
+
+
+def test_dismiss_headline_sets_dismissed_and_classified_at(tmp_db):
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 's1', 'Charity press release', '2026-08-20T00:00:00Z', '2026-08-24')""",
+        db_path=tmp_db,
+    )
+
+    mod.dismiss_headline("AAPL", "s1")
+
+    row = connection.fetchone(
+        "SELECT dismissed, sentiment, event_type, classified_at FROM news_headlines WHERE ticker='AAPL' AND story_id='s1'",
+        db_path=tmp_db,
+    )
+    assert row["dismissed"] == 1
+    assert row["sentiment"] is None
+    assert row["event_type"] is None
+    assert row["classified_at"] is not None
+
+
+def test_get_unclassified_headlines_excludes_dismissed(tmp_db):
+    import data.news_ingestion as mod
+    _seed_security(tmp_db, "AAPL")
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 'kept', 'Real news', ?, '2026-08-24')""",
+        (_days_ago(1),), db_path=tmp_db,
+    )
+    connection.execute(
+        """INSERT INTO news_headlines (ticker, story_id, headline, published_at, fetched_at)
+           VALUES ('AAPL', 'noise', 'Charity press release', ?, '2026-08-24')""",
+        (_days_ago(2),), db_path=tmp_db,
+    )
+
+    mod.dismiss_headline("AAPL", "noise")
+    result = mod.get_unclassified_headlines(limit=50)
+
+    story_ids = [r["story_id"] for r in result]
+    assert "kept" in story_ids
+    assert "noise" not in story_ids
 
 
 def test_refresh_handles_content_none_gracefully(tmp_db):

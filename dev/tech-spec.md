@@ -1183,7 +1183,7 @@ Reuses the `equity_tickers` variable (`sp500` tag) already fetched at the top of
 
 ### 24.4 Classification workflow (not code — a documented interactive procedure)
 
-No skill file or slash command is being built for this. When Cassia asks Claude Code to classify pending news, the procedure is: call `news_ingestion.get_unclassified_headlines()`, read each headline/summary, judge sentiment (positive/negative/neutral) and relevance (0.0–1.0, how directly the story concerns the ticker vs. a passing mention), then call `record_classification()` per row. This is a manual workflow performed by whoever (Claude Code) is asked to run it — not automated, not scheduled, not part of `jobs/nightly.py`.
+No skill file or slash command is being built for this. When Cassia asks Claude Code to classify pending news, the procedure is: call `news_ingestion.get_unclassified_headlines()`, read each headline/summary, judge sentiment (positive/negative/neutral), relevance (0.0–1.0, how directly the story concerns the ticker vs. a passing mention), event_type, and sentiment_score, then call `record_classification(ticker, story_id, sentiment, relevance, event_type, sentiment_score)` per row (see §25.6 for the full field definitions and valid values). If a headline turns out to be noise rather than genuinely neutral (e.g. a passing mention, a charity press release), call `dismiss_headline(ticker, story_id)` instead of classifying it. This is a manual workflow performed by whoever (Claude Code) is asked to run it — not automated, not scheduled, not part of `jobs/nightly.py`.
 
 ### 24.5 Dependencies
 

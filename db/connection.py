@@ -101,6 +101,17 @@ _COLUMN_MIGRATIONS = {
         ("fund_category_date", "TEXT"),
         ("fundamentals_attempted_at", "TEXT"),
         ("estimates_attempted_at", "TEXT"),
+        ("country", "TEXT"),
+        ("currency", "TEXT"),
+        ("beta", "REAL"),
+        ("shares_outstanding", "REAL"),
+        ("listed_date", "TEXT"),
+        ("corporate_actions_attempted_at", "TEXT"),
+    ],
+    "news_headlines": [
+        ("event_type", "TEXT"),
+        ("sentiment_score", "REAL"),
+        ("dismissed", "INTEGER NOT NULL DEFAULT 0"),
     ],
 }
 
