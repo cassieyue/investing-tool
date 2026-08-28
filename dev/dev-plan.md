@@ -165,20 +165,20 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| DS.1 | ⬜ Adopt `portfolio/position_sizing.py` + `tests/unit/test_position_sizing.py` into git | S | git commit only | Both already exist, untracked. Verified 2026-08-26: 11/11 tests pass as-is against the current schema — no code changes needed (ADR-24) |
-| DS.2 | ⬜ Add `get_risk_free_rate()` to `data/fred_ingestion.py` | S | `data/fred_ingestion.py` | Per tech-spec §26.2. Reuses `_latest_value()`/existing series selection — no new data source |
-| DS.3 | ⬜ Wire `fred_ingestion.fetch_latest()` into `jobs/nightly.py` | S | `jobs/nightly.py` | Per tech-spec §26.3 (ADR-31). Fixes a discovered gap: `fred_data` has been stale since a one-time `setup.py` load |
-| DS.4 | ⬜ Unit tests for `get_risk_free_rate()` (new `test_fred_ingestion.py` — no existing coverage of this module) | S | `tests/unit/test_fred_ingestion.py` | Percentage→decimal conversion; `None` when no data on/before `as_of_date` |
-| DS.5 | ⬜ Write `portfolio/risk_metrics.py` — `price_series()`, `_max_drawdown()`, `_beta_vs_benchmark()`, `_risk_free_rate()`, `compute_risk_profile()` | M | `portfolio/risk_metrics.py` | Per tech-spec §26.4. Uses the real risk-free rate (DS.2), not a placeholder. No new dependency |
-| DS.6 | ⬜ Add `compute_correlation()` and `check_concentration()` to `risk_metrics.py` | S | same file | Per tech-spec §26.4. `check_concentration()` reads `portfolio_positions` written by DS.1's module |
-| DS.7 | ⬜ Unit tests for `risk_metrics.py` — volatility/max-drawdown/beta/Sharpe/Sortino (incl. a non-zero risk-free rate) against hand-calculated reference values; insufficient-history returns `None`; correlation matches reference calc | M | `tests/unit/test_risk_metrics.py` | Follow TDD; see tech-spec §26.9 |
-| DS.8 | ⬜ Write `portfolio/allocation_rules.py` — `recommend_split()` | S | `portfolio/allocation_rules.py` | Per tech-spec §26.5 (ADR-28). Plain in-code lookup table, no config file |
-| DS.9 | ⬜ Unit tests for `allocation_rules.py` — every risk-tolerance × horizon-band combination; invalid input raises; clamping at the edges | S | `tests/unit/test_allocation_rules.py` | See tech-spec §26.9 |
-| DS.10 | ⬜ Write `portfolio/optimizer.py` — `compute_optimal_risky_portfolio()` | L | `portfolio/optimizer.py` | Per tech-spec §26.6 (ADR-29). `scipy.optimize` (SLSQP), no new dependency. `max_weight` defaults to `1.0` (no cap — "let the math decide"); two-stage filtering (individual history, then alignment) is load-bearing — see tech-spec note |
-| DS.11 | ⬜ Unit tests for `optimizer.py` — 2-asset analytical-solution check; insufficient candidates → `None`; a zero-history candidate mixed with good ones doesn't wipe out the others (regression test); default `max_weight=1.0` allows full concentration into a clear best-Sharpe asset (not artificially capped); caller-supplied infeasible `max_weight` → `None` | M | `tests/unit/test_optimizer.py` | Follow TDD; see tech-spec §26.9 |
-| DS.12 | ⬜ Write `portfolio/recommend.py` — `recommend_portfolio()` orchestrator | S | `portfolio/recommend.py` | Per tech-spec §26.7 (ADR-28). Composes DS.8 + DS.10; read-only, never writes to `portfolio_positions` |
-| DS.13 | ⬜ Unit tests for `recommend.py` — composition math (mock `allocation_rules`/`optimizer`); optimizer returns `None` → full risk-free fallback | S | `tests/unit/test_recommend.py` | See tech-spec §26.9 |
-| DS.14 | ⬜ Manual smoke test against live DB | S | none (manual verification) | Run `recommend_portfolio(10000, "moderate", 10)` and `compute_risk_profile("AAPL")` against real data; confirm plausible output. No automated job to wire the recommendation into (ADR-26) |
+| DS.1 | ✅ Adopt `portfolio/position_sizing.py` + `tests/unit/test_position_sizing.py` into git | S | git commit only | Done 2026-08-26 — 11 tests passing |
+| DS.2 | ✅ Add `get_risk_free_rate()` to `data/fred_ingestion.py` | S | `data/fred_ingestion.py` | Done 2026-08-26 — get_risk_free_rate() implemented |
+| DS.3 | ✅ Wire `fred_ingestion.fetch_latest()` into `jobs/nightly.py` | S | `jobs/nightly.py` | Done 2026-08-26 — 6 tests (2 new + 4 fixed) |
+| DS.4 | ✅ Unit tests for `get_risk_free_rate()` (new `test_fred_ingestion.py` — no existing coverage of this module) | S | `tests/unit/test_fred_ingestion.py` | Done 2026-08-26 — 5 tests passing |
+| DS.5 | ✅ Write `portfolio/risk_metrics.py` — `price_series()`, `_max_drawdown()`, `_beta_vs_benchmark()`, `_risk_free_rate()`, `compute_risk_profile()` | M | `portfolio/risk_metrics.py` | Done 2026-08-26 — risk_metrics.py implemented |
+| DS.6 | ✅ Add `compute_correlation()` and `check_concentration()` to `risk_metrics.py` | S | same file | Done 2026-08-26 — compute_correlation() and check_concentration() added |
+| DS.7 | ✅ Unit tests for `risk_metrics.py` — volatility/max-drawdown/beta/Sharpe/Sortino (incl. a non-zero risk-free rate) against hand-calculated reference values; insufficient-history returns `None`; correlation matches reference calc | M | `tests/unit/test_risk_metrics.py` | Done 2026-08-26 — 16 tests passing |
+| DS.8 | ✅ Write `portfolio/allocation_rules.py` — `recommend_split()` | S | `portfolio/allocation_rules.py` | Done 2026-08-26 — allocation_rules.py with recommend_split() |
+| DS.9 | ✅ Unit tests for `allocation_rules.py` — every risk-tolerance × horizon-band combination; invalid input raises; clamping at the edges | S | `tests/unit/test_allocation_rules.py` | Done 2026-08-26 — 6 tests passing |
+| DS.10 | ✅ Write `portfolio/optimizer.py` — `compute_optimal_risky_portfolio()` | L | `portfolio/optimizer.py` | Done 2026-08-26 — optimizer.py with compute_optimal_risky_portfolio() |
+| DS.11 | ✅ Unit tests for `optimizer.py` — 2-asset analytical-solution check; insufficient candidates → `None`; a zero-history candidate mixed with good ones doesn't wipe out the others (regression test); default `max_weight=1.0` allows full concentration into a clear best-Sharpe asset (not artificially capped); caller-supplied infeasible `max_weight` → `None` | M | `tests/unit/test_optimizer.py` | Done 2026-08-26 — 6 tests passing |
+| DS.12 | ✅ Write `portfolio/recommend.py` — `recommend_portfolio()` orchestrator | S | `portfolio/recommend.py` | Done 2026-08-26 — recommend.py orchestrator |
+| DS.13 | ✅ Unit tests for `recommend.py` — composition math (mock `allocation_rules`/`optimizer`); optimizer returns `None` → full risk-free fallback | S | `tests/unit/test_recommend.py` | Done 2026-08-26 — 5 tests passing |
+| DS.14 | ✅ Manual smoke test against live DB | S | none (manual verification) | Done 2026-08-26 — manual smoke test verified end-to-end against live DB |
 
 ### Explicitly out of scope for this addendum
 - **Parents' accounts** — separate roadmap item, not folded in here
