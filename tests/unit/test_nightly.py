@@ -138,12 +138,14 @@ def test_run_widens_price_update_to_full_universe(tmp_db):
          patch("jobs.nightly.financial_ingestion") as mock_fin, \
          patch("jobs.nightly.estimates_ingestion") as mock_est, \
          patch("jobs.nightly.corporate_actions_ingestion") as mock_ca, \
-         patch("jobs.nightly.fred_ingestion") as mock_fred:
+         patch("jobs.nightly.fred_ingestion") as mock_fred, \
+         patch("jobs.nightly.security_trend") as mock_trend:
         mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
         mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_ca.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_fred.fetch_latest.return_value = {}
+        mock_trend.compute_batch.return_value = {"computed": 0, "skipped": 0, "failed": []}
 
         nightly.run(as_of_date="2026-08-18")
 
@@ -190,13 +192,15 @@ def test_run_calls_news_ingestion_refresh_with_sp500_and_sector_macro_index_tick
          patch("jobs.nightly.estimates_ingestion") as mock_est, \
          patch("jobs.nightly.news_ingestion") as mock_news, \
          patch("jobs.nightly.corporate_actions_ingestion") as mock_ca, \
-         patch("jobs.nightly.fred_ingestion") as mock_fred:
+         patch("jobs.nightly.fred_ingestion") as mock_fred, \
+         patch("jobs.nightly.security_trend") as mock_trend:
         mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
         mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_news.refresh.return_value = {"inserted": 0, "skipped": 0, "failed": []}
         mock_ca.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_fred.fetch_latest.return_value = {}
+        mock_trend.compute_batch.return_value = {"computed": 0, "skipped": 0, "failed": []}
 
         nightly.run(as_of_date="2026-08-25")
 
@@ -217,13 +221,15 @@ def test_run_marks_partial_when_news_ingestion_fails(tmp_db):
          patch("jobs.nightly.estimates_ingestion") as mock_est, \
          patch("jobs.nightly.news_ingestion") as mock_news, \
          patch("jobs.nightly.corporate_actions_ingestion") as mock_ca, \
-         patch("jobs.nightly.fred_ingestion") as mock_fred:
+         patch("jobs.nightly.fred_ingestion") as mock_fred, \
+         patch("jobs.nightly.security_trend") as mock_trend:
         mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
         mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_news.refresh.side_effect = Exception("yfinance down")
         mock_ca.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_fred.fetch_latest.return_value = {}
+        mock_trend.compute_batch.return_value = {"computed": 0, "skipped": 0, "failed": []}
 
         nightly.run(as_of_date="2026-08-25")
 
@@ -295,13 +301,15 @@ def test_run_calls_corporate_actions_refresh_with_budget(tmp_db):
          patch("jobs.nightly.estimates_ingestion") as mock_est, \
          patch("jobs.nightly.news_ingestion") as mock_news, \
          patch("jobs.nightly.corporate_actions_ingestion") as mock_ca, \
-         patch("jobs.nightly.fred_ingestion") as mock_fred:
+         patch("jobs.nightly.fred_ingestion") as mock_fred, \
+         patch("jobs.nightly.security_trend") as mock_trend:
         mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
         mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_news.refresh.return_value = {"inserted": 0, "skipped": 0, "failed": []}
         mock_ca.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_fred.fetch_latest.return_value = {}
+        mock_trend.compute_batch.return_value = {"computed": 0, "skipped": 0, "failed": []}
 
         nightly.run(as_of_date="2026-08-25")
 
@@ -322,13 +330,15 @@ def test_run_marks_partial_when_corporate_actions_ingestion_fails(tmp_db):
          patch("jobs.nightly.estimates_ingestion") as mock_est, \
          patch("jobs.nightly.news_ingestion") as mock_news, \
          patch("jobs.nightly.corporate_actions_ingestion") as mock_ca, \
-         patch("jobs.nightly.fred_ingestion") as mock_fred:
+         patch("jobs.nightly.fred_ingestion") as mock_fred, \
+         patch("jobs.nightly.security_trend") as mock_trend:
         mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
         mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_news.refresh.return_value = {"inserted": 0, "skipped": 0, "failed": []}
         mock_ca.refresh.side_effect = Exception("yfinance down")
         mock_fred.fetch_latest.return_value = {}
+        mock_trend.compute_batch.return_value = {"computed": 0, "skipped": 0, "failed": []}
 
         nightly.run(as_of_date="2026-08-25")
 
@@ -349,13 +359,15 @@ def test_run_calls_fred_ingestion_fetch_latest(tmp_db):
          patch("jobs.nightly.estimates_ingestion") as mock_est, \
          patch("jobs.nightly.news_ingestion") as mock_news, \
          patch("jobs.nightly.corporate_actions_ingestion") as mock_ca, \
-         patch("jobs.nightly.fred_ingestion") as mock_fred:
+         patch("jobs.nightly.fred_ingestion") as mock_fred, \
+         patch("jobs.nightly.security_trend") as mock_trend:
         mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
         mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_news.refresh.return_value = {"inserted": 0, "skipped": 0, "failed": []}
         mock_ca.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_fred.fetch_latest.return_value = {"^IRX": 1, "^TNX": 1}
+        mock_trend.compute_batch.return_value = {"computed": 0, "skipped": 0, "failed": []}
 
         nightly.run(as_of_date="2026-08-26")
 
@@ -372,13 +384,76 @@ def test_run_marks_partial_when_fred_ingestion_fails(tmp_db):
          patch("jobs.nightly.estimates_ingestion") as mock_est, \
          patch("jobs.nightly.news_ingestion") as mock_news, \
          patch("jobs.nightly.corporate_actions_ingestion") as mock_ca, \
-         patch("jobs.nightly.fred_ingestion") as mock_fred:
+         patch("jobs.nightly.fred_ingestion") as mock_fred, \
+         patch("jobs.nightly.security_trend") as mock_trend:
         mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
         mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_news.refresh.return_value = {"inserted": 0, "skipped": 0, "failed": []}
         mock_ca.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_fred.fetch_latest.side_effect = Exception("yfinance down")
+        mock_trend.compute_batch.return_value = {"computed": 0, "skipped": 0, "failed": []}
+
+        nightly.run(as_of_date="2026-08-26")
+
+    row = connection.fetchone(
+        "SELECT status FROM job_log WHERE job_name='nightly' ORDER BY id DESC LIMIT 1",
+        db_path=tmp_db,
+    )
+    assert row["status"] == "partial"
+
+
+def test_run_calls_security_trend_compute_batch(tmp_db):
+    import jobs.nightly as nightly
+
+    _seed_equity(tmp_db, "AAPL")
+    connection.execute(
+        "INSERT INTO security_universe_tags (ticker, tag, added_date) VALUES ('AAPL', 'sp500', '2026-01-01')",
+        db_path=tmp_db,
+    )
+
+    with patch("jobs.nightly.price_ingestion") as mock_price, \
+         patch("jobs.nightly.financial_ingestion") as mock_fin, \
+         patch("jobs.nightly.estimates_ingestion") as mock_est, \
+         patch("jobs.nightly.news_ingestion") as mock_news, \
+         patch("jobs.nightly.corporate_actions_ingestion") as mock_ca, \
+         patch("jobs.nightly.fred_ingestion") as mock_fred, \
+         patch("jobs.nightly.security_trend") as mock_trend:
+        mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
+        mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_news.refresh.return_value = {"inserted": 0, "skipped": 0, "failed": []}
+        mock_ca.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_fred.fetch_latest.return_value = {"^IRX": 1, "^TNX": 1}
+        mock_trend.compute_batch.return_value = {"computed": 1, "skipped": 0, "failed": []}
+
+        nightly.run(as_of_date="2026-08-26")
+
+    mock_trend.compute_batch.assert_called_once()
+    call_args = mock_trend.compute_batch.call_args.args
+    assert call_args[1] == "2026-08-26"
+    assert "AAPL" in call_args[0]
+
+
+def test_run_marks_partial_when_security_trend_fails(tmp_db):
+    import jobs.nightly as nightly
+
+    _seed_equity(tmp_db, "AAPL")
+
+    with patch("jobs.nightly.price_ingestion") as mock_price, \
+         patch("jobs.nightly.financial_ingestion") as mock_fin, \
+         patch("jobs.nightly.estimates_ingestion") as mock_est, \
+         patch("jobs.nightly.news_ingestion") as mock_news, \
+         patch("jobs.nightly.corporate_actions_ingestion") as mock_ca, \
+         patch("jobs.nightly.fred_ingestion") as mock_fred, \
+         patch("jobs.nightly.security_trend") as mock_trend:
+        mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
+        mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_news.refresh.return_value = {"inserted": 0, "skipped": 0, "failed": []}
+        mock_ca.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
+        mock_fred.fetch_latest.return_value = {"^IRX": 1, "^TNX": 1}
+        mock_trend.compute_batch.side_effect = Exception("boom")
 
         nightly.run(as_of_date="2026-08-26")
 

@@ -31,6 +31,7 @@ logger = logging.getLogger("nightly")
 import config
 from db import connection
 from data import price_ingestion, security_master, financial_ingestion, estimates_ingestion, news_ingestion, corporate_actions_ingestion, fred_ingestion
+from signals import security_trend
 
 _FUNDAMENTALS_BUDGET = 350  # starting point — tune against observed yfinance throughput
 
@@ -194,15 +195,18 @@ def run(as_of_date: str = None) -> None:
             job_status = "partial"
             logger.exception("news_ingestion.refresh failed: %s", exc)
 
-        # 7. Security trend signals
-        logger.info("Computing daily security trend signals...")
+        # 7. Security trend signals — MA structure, RSI, MACD, RS vs sector
+        #    (signals/security_trend.py; pure computation over existing
+        #    prices, no external API calls, so no budget cap needed)
         try:
-            from signals import security_trend
             trend_result = security_trend.compute_batch(equity_tickers + etf_tickers, today)
-            rows_processed += trend_result.get("computed", 0)
+            rows_processed += trend_result["computed"]
             logger.info("Security trend: %s", trend_result)
-        except ImportError:
-            logger.info("security_trend not yet available — skipping.")
+            if trend_result["failed"]:
+                job_status = "partial"
+        except Exception as exc:
+            job_status = "partial"
+            logger.exception("security_trend.compute_batch failed: %s", exc)
 
     except Exception as exc:
         job_status = "failure"
