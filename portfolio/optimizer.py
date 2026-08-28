@@ -59,9 +59,13 @@ def compute_optimal_risky_portfolio(
     aligned = pd.DataFrame(price_frames).dropna()
     valid_tickers = list(aligned.columns)
     if len(aligned) < MIN_TRADING_DAYS or len(valid_tickers) < 2:
-        logger.info(
-            "compute_optimal_risky_portfolio: insufficient aligned history (%d days, %d candidates)",
-            len(aligned), len(valid_tickers),
+        ranges = {t: (s.index.min(), s.index.max()) for t, s in price_frames.items()}
+        logger.warning(
+            "compute_optimal_risky_portfolio: insufficient aligned history (%d days, "
+            "%d candidates) despite each candidate individually passing the >= "
+            "MIN_TRADING_DAYS filter — likely non-overlapping date ranges "
+            "(delisted/acquired/stale-ingestion ticker). Candidate date ranges: %s",
+            len(aligned), len(valid_tickers), ranges,
         )
         return None
 

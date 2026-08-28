@@ -50,6 +50,8 @@ def test_recommend_portfolio_falls_back_to_full_risk_free_when_optimizer_returns
     assert result["positions"] == []
     assert result["risky_capital"] == 0.0
     assert result["risk_free_capital"] == pytest.approx(10_000.0)
+    assert result["risky_fraction"] == 0.0
+    assert result["risk_free_fraction"] == 1.0
 
 
 def test_recommend_portfolio_defaults_candidates_to_sector_etfs():

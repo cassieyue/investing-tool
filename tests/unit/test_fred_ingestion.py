@@ -79,6 +79,34 @@ def test_get_risk_free_rate_uses_fred_series_when_api_key_set(tmp_db):
     assert rate == pytest.approx(0.0390)
 
 
+def test_get_risk_free_rate_returns_none_when_latest_observation_is_stale(tmp_db):
+    import data.fred_ingestion as mod
+    connection.execute(
+        "INSERT INTO fred_data (date, series_id, value) VALUES (?, ?, ?)",
+        ("2026-07-12", "^IRX", 4.00),  # 45 days before as_of below
+        db_path=tmp_db,
+    )
+
+    with patch.object(config, "FRED_API_KEY", ""):
+        rate = mod.get_risk_free_rate("2026-08-26")
+
+    assert rate is None
+
+
+def test_get_risk_free_rate_still_returns_value_at_boundary_staleness(tmp_db):
+    import data.fred_ingestion as mod
+    connection.execute(
+        "INSERT INTO fred_data (date, series_id, value) VALUES (?, ?, ?)",
+        ("2026-07-28", "^IRX", 4.00),  # 29 days before as_of below — just inside the 30-day bound
+        db_path=tmp_db,
+    )
+
+    with patch.object(config, "FRED_API_KEY", ""):
+        rate = mod.get_risk_free_rate("2026-08-26")
+
+    assert rate == pytest.approx(0.04)
+
+
 def test_get_risk_free_rate_defaults_to_today_when_as_of_date_omitted(tmp_db):
     import data.fred_ingestion as mod
     from datetime import date

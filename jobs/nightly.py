@@ -1,14 +1,16 @@
 """
 Nightly job — runs after market close (scheduled 6:30 PM ET Mon–Fri).
 1. Incremental price update for all active securities
-2. Fundamentals + estimates rotation — full equity universe, oldest-first,
+2. Yield curve / risk-free rate refresh (Task 3 — feeds signals/macro_regime.py's
+   factors and portfolio/risk_metrics.py + portfolio/optimizer.py's risk-free rate)
+3. Fundamentals + estimates rotation — full equity universe, oldest-first,
    budget-capped per run (Phase 0.5 — replaces the old Monday-only sp500 call)
-3. News headline ingestion — sp500 + curated sector/macro/index/global-index
+4. News headline ingestion — sp500 + curated sector/macro/index/global-index
    tickers (Phase 0.6, widened 2026-08-25 to cover market-wide and
    sector-level news, not just company-specific); classification is
    interactive, not automated, and happens outside this job
-4. Daily security trend signals
-5. Gap detection (runs inside price incremental update)
+5. Daily security trend signals
+6. Gap detection (runs inside price incremental update)
 Logs all activity to job_log table.
 """
 import argparse
@@ -101,9 +103,9 @@ def run(as_of_date: str = None) -> None:
             price_result["updated"], price_result["skipped"], len(price_result["failed"]),
         )
 
-        # Yield curve / risk-free rate refresh — cheap, independent of the
-        # ticker rotation; feeds signals/macro_regime.py's factors and
-        # portfolio/risk_metrics.py + portfolio/optimizer.py's risk-free rate
+        # 3. Yield curve / risk-free rate refresh — cheap, independent of the
+        #    ticker rotation; feeds signals/macro_regime.py's factors and
+        #    portfolio/risk_metrics.py + portfolio/optimizer.py's risk-free rate
         try:
             fred_result = fred_ingestion.fetch_latest()
             logger.info("Yield curve: %s", fred_result)
@@ -111,7 +113,7 @@ def run(as_of_date: str = None) -> None:
             job_status = "partial"
             logger.exception("fred_ingestion.fetch_latest failed: %s", exc)
 
-        # 3. Fundamentals + estimates rotation — full equity universe,
+        # 4. Fundamentals + estimates rotation — full equity universe,
         #    oldest-first, budget-capped. Runs every night (no weekday gate).
         try:
             fin_tickers = _financials_ordered_tickers()
@@ -139,7 +141,7 @@ def run(as_of_date: str = None) -> None:
             job_status = "partial"
             logger.exception("estimates_ingestion.refresh failed: %s", exc)
 
-        # 4. News headline ingestion — sp500 (company-specific) plus curated
+        # 5. News headline ingestion — sp500 (company-specific) plus curated
         #    sector ETFs, macro instruments, index benchmarks, and global
         #    indices (sector/market-wide news) — same news_ingestion.refresh()
         #    used identically for all of them, just a wider ticker list.
@@ -160,7 +162,7 @@ def run(as_of_date: str = None) -> None:
             job_status = "partial"
             logger.exception("news_ingestion.refresh failed: %s", exc)
 
-        # 5. Security trend signals
+        # 6. Security trend signals
         logger.info("Computing daily security trend signals...")
         try:
             from signals import security_trend

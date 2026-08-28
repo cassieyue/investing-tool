@@ -7,6 +7,18 @@ Read-only / compute-only — to actually commit this recommendation as open
 positions, pass the returned weights and risky_capital to
 position_sizing.build_allocation() explicitly, a separate, deliberate step.
 This module never writes to portfolio_positions.
+
+Caution for callers doing that hand-off — two pre-existing quirks in
+position_sizing.py (not touched here) that are easy to trip over:
+  (a) build_allocation() does INSERT OR REPLACE keyed on
+      (allocation_name, ticker) — re-running it for the same allocation_name
+      silently resets any previously closed/stopped_out position for that
+      ticker back to 'open' and nulls its closed_date/closed_price, with no
+      way to recover the history. Use a fresh allocation_name per rebalance,
+      or check existing position status first.
+  (b) check_positions() excludes any ticker missing a price on as_of_date
+      from its total_value calculation, which inflates the computed
+      current_weight of the remaining positions.
 """
 from datetime import date
 
@@ -58,6 +70,7 @@ def recommend_portfolio(
     else:
         risky_capital = 0.0
         risk_free_capital = capital
+        risky_fraction = 0.0
 
     return {
         "risky_fraction": risky_fraction,
