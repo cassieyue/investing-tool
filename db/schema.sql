@@ -271,6 +271,14 @@ CREATE TABLE IF NOT EXISTS portfolio_positions (
     UNIQUE (allocation_name, ticker)
 );
 
+CREATE TABLE IF NOT EXISTS investor_profile (
+    name              TEXT PRIMARY KEY,   -- 'default' for a single-user setup; named profiles supported for free
+    capital           REAL NOT NULL,
+    risk_tolerance    TEXT NOT NULL,       -- conservative / moderate / aggressive
+    horizon_years     INTEGER NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS alerts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     date        TEXT NOT NULL,
