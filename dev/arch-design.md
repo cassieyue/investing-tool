@@ -512,6 +512,7 @@ GitHub Actions alternative: `.github/workflows/` with `schedule: cron:` triggers
 **Decision**: `pandas-ta` for RSI, MACD, and moving average calculations.
 **Rationale**: Pure Python (no C build unlike `ta-lib`). Integrates directly with DataFrames. Covers all indicators in §2.6.
 **Consequences**: Less battle-tested than `ta-lib` at scale. Unit tests must verify RSI and MACD outputs against known reference values.
+**Superseded 2026-08-29 — see §16 (ADR-32).** `pandas-ta` cannot be installed at all on this project's Python 3.14 (a transitive dependency, `numba`, only supports `<3.14`) — found live when Week 4 build work actually started, not a hypothetical. Reversed to plain-pandas formulas, no third-party TA library.
 
 ---
 
@@ -833,7 +834,7 @@ Scoped per `pm/prd.md`'s "PRD Addendum — Decision Support" (2026-08-26, v2). R
 ### 15.2 ADR-25 — Statistical risk metrics computed directly via pandas/numpy from `prices`; no new dependency
 
 **Decision:** Volatility, max drawdown, beta vs. SPY, Sharpe, Sortino, and pairwise correlation are computed with plain pandas/numpy math in a new `portfolio/risk_metrics.py`. No TA/quant library (`empyrical`, `quantstats`, etc.) is added.
-**Rationale:** Only five well-defined formulas are needed, each a straightforward function of daily returns; `numpy`/`scipy` are already installed (verified 2026-08-26 — both ship as pandas dependencies already in use). A dedicated library would be overkill for this scope and adds a dependency for functionality this project can implement directly in ~80 lines. (`pandas-ta` remains a separate, still-needed dependency for `signals/security_trend.py`'s MA/RSI/MACD — Week 4 — unaffected by this decision.)
+**Rationale:** Only five well-defined formulas are needed, each a straightforward function of daily returns; `numpy`/`scipy` are already installed (verified 2026-08-26 — both ship as pandas dependencies already in use). A dedicated library would be overkill for this scope and adds a dependency for functionality this project can implement directly in ~80 lines. (`signals/security_trend.py`'s MA/RSI/MACD — Week 4 — later also went plain-pandas rather than a dependency; see §16, ADR-32.)
 **Consequences:** Formulas must be tested against hand-calculated reference values (see `dev/tech-spec.md` §26.5) since there's no library to trust them against. Sharpe/Sortino use the actual risk-free rate (ADR-30), not a placeholder — superseded from this ADR's original 0%-placeholder consequence once the recommendation feature (ADR-28) made a real rate a hard requirement rather than a nice-to-have.
 
 ### 15.3 ADR-26 — Interactive-only access; no automated job or digest wiring in this round
@@ -893,3 +894,43 @@ jobs/
 ├── nightly.py                 # MODIFIED — + fred_ingestion.fetch_latest() step (ADR-31)
 ```
 No changes to `db/schema.sql` or `db/connection.py` — this addendum is read/compute logic over data that already exists, plus one small fix to an existing ingestion job's wiring.
+
+## 16. Security Trend Addendum (2026-08-29) — Plain-Pandas Technical Indicators
+
+Scoped per `dev/tech-spec.md` §8 and `dev/dev-plan.md`'s Week 4 — Signals (Security Trend) tasks (4.1–4.4). Populates the pre-existing `security_trend` table (unchanged; see Phase 1 `db/schema.sql`) with moving-average structure, RSI, MACD, and relative strength vs. sector ETF for each ticker. This addendum exists because the technology named in the original spec — `pandas-ta` — turned out to be uninstallable on this project's runtime, discovered live at the start of Week 4 build work, not anticipated during original scoping.
+
+### 16.1 ADR-32 — Plain-pandas technical indicators, not `pandas-ta`
+
+**Decision:** Implement SMA, RSI, and MACD directly with plain `pandas` (`.rolling()` and `.ewm()`), replacing the `pandas-ta` dependency named in ADR-07. No new third-party TA/quant library is introduced in its place.
+
+**Rationale:** `pandas-ta` cannot be installed on this project's Python 3.14.2 — confirmed live via `pip3 install pandas_ta`, which fails with `RuntimeError: Cannot install on Python version 3.14.2; only versions >=3.10,<3.14 are supported`, because its transitive dependency `numba` does not yet support 3.14. This is not a hypothetical constraint; it blocks Week 4 build work outright. Rather than pin the project to an older Python or vet a second alternative library, this reuses the precedent already established by ADR-25 (Decision Support's `risk_metrics.py`): well-defined statistical formulas are implemented directly against `pandas`/`numpy`, with correctness demonstrated by tests against independently-derived reference values, instead of adding a dependency for well-known math.
+
+The three indicators, computed per ticker over the last 210 trading days of `adj_close` (unchanged from the existing spec — 210 days covers the 200-day MA plus MACD's ~35-day warmup):
+
+- **SMA (50/200):** `df['adj_close'].rolling(window=50).mean()` and `.rolling(window=200).mean()`. `above_50ma`/`above_200ma`/`ma_alignment` are derived from the latest close vs. the last rolling value exactly as in the original spec — only the computation of the moving average itself changes.
+- **RSI (14):** Wilder's smoothing, not a simple rolling mean of gains/losses — this is what `pandas-ta`'s default `rsi()` also uses, so the output is equivalent, not just "an RSI":
+  ```python
+  delta = df['adj_close'].diff()
+  gain = delta.where(delta > 0, 0.0)
+  loss = -delta.where(delta < 0, 0.0)
+  avg_gain = gain.ewm(alpha=1/14, min_periods=14, adjust=False).mean()
+  avg_loss = loss.ewm(alpha=1/14, min_periods=14, adjust=False).mean()
+  rs = avg_gain / avg_loss
+  rsi = 100 - (100 / (1 + rs))
+  ```
+- **MACD (12/26/9):** dual EMA, `adjust=False` (matches `pandas-ta`'s recursive/Wilder-style EMA, not pandas' default adjusted EMA — using `adjust=True` here would silently produce different values for the same window):
+  ```python
+  ema_fast = df['adj_close'].ewm(span=12, adjust=False).mean()
+  ema_slow = df['adj_close'].ewm(span=26, adjust=False).mean()
+  macd_line = ema_fast - ema_slow
+  signal_line = macd_line.ewm(span=9, adjust=False).mean()
+  macd_signal = 'bullish' if macd_line.iloc[-1] > signal_line.iloc[-1] else 'bearish'
+  ```
+
+All three formulas were run live against a synthetic 250-day price series during scoping to confirm they execute and produce plausible, non-NaN tail values before being written into this ADR.
+
+**Consequences:** No new dependency; one less thing that can go uninstallable on a future Python bump. Unit tests (`tests/unit/test_security_trend.py`, task 4.3) must verify RSI and MACD outputs against independently hand-calculated or otherwise-derived reference values — the same rigor already established for `risk_metrics.py`/`optimizer.py` in the Decision Support addendum — rather than "compare to `pandas-ta` output," since `pandas-ta` cannot run in this environment to generate that comparison. The RS-vs-sector calculation (§8's step 5) is unaffected — it was already plain-pandas price-ratio arithmetic, not a `pandas-ta` call. ETF-ticker MACD/RS skip logic and the <60-trading-day skip logic (§8 edge cases) are unaffected by this change.
+
+### 16.2 ADR-07 status
+
+Superseded by ADR-32 above. See the superseded note appended to §7's ADR-07 entry.
