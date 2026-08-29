@@ -315,7 +315,7 @@ Returns: list of {sector, rs_4w, rs_13w, rs_26w, composite_score, rank, rank_cha
 ### Purpose
 Computes daily per-stock trend signals: MA structure, RSI, MACD, relative strength vs. sector ETF.
 
-### Function: `compute_batch(tickers: list[str], as_of_date: str) -> int`
+### Function: `compute_batch(tickers: list[str], as_of_date: str) -> dict`
 ```
 For each ticker:
   1. Load last 210 trading days of adj_close from prices
@@ -358,13 +358,13 @@ For each ticker:
   Upsert row into security_trend
 
   Skip ticker if < 60 trading days of price history available; log to alerts
-Returns: count of rows written
+Returns: {"computed": int, "skipped": int, "failed": list[str]}
 ```
 
 ### Edge cases
 - ETF tickers (`security_type = 'etf'`): skip MACD and RS vs sector; still compute MA + RSI for macro use
 - Tickers with < 60 days of data (new listings): skip and log `alert_type='data_gap'`
-- NaN from rolling calculations at start of series: use `.dropna()` before taking `.iloc[-1]`
+- NaN from rolling calculations before the window has filled (e.g. above_200ma with 60-199 days of history): checked via `pd.isna()` on the latest value directly and stored as `None` (SQL NULL) rather than `.dropna()`'d — deliberate, since dropna+iloc[-1] would either raise on an empty result or silently return a stale non-latest value.
 
 ---
 
