@@ -88,12 +88,14 @@ def test_run_calls_fundamentals_and_estimates_every_night_not_just_monday(tmp_db
          patch("jobs.nightly.financial_ingestion") as mock_fin, \
          patch("jobs.nightly.estimates_ingestion") as mock_est, \
          patch("jobs.nightly.corporate_actions_ingestion") as mock_ca, \
-         patch("jobs.nightly.fred_ingestion") as mock_fred:
+         patch("jobs.nightly.fred_ingestion") as mock_fred, \
+         patch("jobs.nightly.security_trend") as mock_trend:
         mock_price.incremental_update.return_value = {"updated": 0, "skipped": 0, "failed": []}
         mock_fin.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_est.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_ca.refresh.return_value = {"updated": 0, "skipped": 0, "failed": [], "budget_hit": False}
         mock_fred.fetch_latest.return_value = {}
+        mock_trend.compute_batch.return_value = {"computed": 0, "skipped": 0, "failed": []}
 
         nightly.run(as_of_date="2026-08-18")
 
