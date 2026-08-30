@@ -411,17 +411,30 @@ invalidation:
 ```
 1. Load profile from screener/profiles/{profile_name}.yaml
 
-2. Build candidate universe:
-   SELECT s.ticker, s.sector, s.market_cap_band, st.*, f.*, sr.rank as sector_rank
+2. Build candidate universe (explicit column list, not `st.*`/`f.*` — avoids
+   ambiguous duplicate-named columns across the joined tables; joins on the
+   latest available date <= as_of_date, not an exact match — see
+   arch-design.md §17/ADR-34 for why an exact match silently returns zero
+   candidates every time jobs/weekly.py actually runs):
+   SELECT s.ticker, s.sector, s.market_cap, s.market_cap_band,
+          st.above_50ma, st.above_200ma, st.ma_alignment, st.rsi,
+          st.macd_signal, st.rs_vs_sector,
+          f.revenue_growth_ttm, f.ev_ebitda_ttm,
+          sr.rank AS sector_rank
    FROM securities s
    JOIN security_universe_tags t ON s.ticker = t.ticker AND t.tag = :universe
-   JOIN security_trend st ON st.ticker = s.ticker AND st.date = :as_of_date
+   JOIN security_trend st ON st.ticker = s.ticker
+        AND st.date = (SELECT MAX(date) FROM security_trend WHERE date <= :as_of_date)
    JOIN financials f ON f.ticker = s.ticker AND f.period_type = 'ttm'
-   LEFT JOIN sector_ranks sr ON sr.sector = s.sector AND sr.date = :as_of_date
+   LEFT JOIN sector_ranks sr ON sr.sector = s.sector
+        AND sr.date = (SELECT MAX(date) FROM sector_ranks WHERE date <= :as_of_date)
    WHERE s.active = 1 AND s.security_type = 'equity'
 
-3. Apply filters: for each row, evaluate every filter in profile.filters
-   Track pass/fail + actual value per filter → feed to explainer
+3. Apply filters: for each candidate row, call screener.explainer.explain(ticker, row, profile)
+   — the single source of filter-evaluation logic (screener.py never
+   re-implements evaluate_filter() itself). passed_all decides shortlist
+   membership; the per-filter breakdown for failing rows feeds the
+   exclusion log.
 
 4. Rank passing rows by composite score:
    score = sum(weight * normalised_value for each ranking factor)

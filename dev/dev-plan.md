@@ -265,13 +265,11 @@ Estimation: S=small (≤half day) | M=medium (1 day) | L=large (2–3 days)
 
 | # | Task | Size | Output | Notes |
 |---|------|------|--------|-------|
-| 5.1 | Write `screener/profiles/growth_momentum.yaml` | S | `screener/profiles/growth_momentum.yaml` | Default profile per PRD SC-02; include invalidation conditions |
-| 5.2 | Write `screener/explainer.py` — `explain` | S | `screener/explainer.py` | Per-filter pass/fail + actual value label |
-| 5.3 | Write `screener/screener.py` — `run`, `get_invalidation_conditions` | M | `screener/screener.py` | SQL JOIN query; YAML config loading; composite score ranking; exclusion log write |
-| 5.4 | Unit tests — filter evaluation + composite scoring | M | `tests/unit/test_screener.py` | Test each filter boundary; test ranking order with synthetic data |
-| 5.5 | Integration test — screener on fixture data | S | `tests/integration/test_screener.py` | Assert shortlist len ≤ 10; assert all returned tickers pass all filters |
+| 5.1 | Write `screener/explainer.py` — `evaluate_filter`, `explain` | S | `screener/explainer.py`, `tests/unit/test_explainer.py` | Per-filter pass/fail + actual value label; single source of filter logic (screener.py calls this, never re-implements it) |
+| 5.2 | Write `screener/profiles/growth_momentum.yaml` + `screener/screener.py` — `run`, `get_invalidation_conditions` | M | `screener/profiles/growth_momentum.yaml`, `screener/screener.py`, `tests/unit/test_screener.py`, `tests/integration/test_screener.py` | Default profile per PRD SC-02, incl. invalidation conditions; SQL JOIN query (latest-available-date, not exact-match — arch-design.md ADR-34); YAML config loading; composite score ranking; exclusion log write |
+| 5.3 | Write `jobs/weekly.py` (new) + `scheduler/com.cassiayue.investing-tool.weekly.plist` | M | `jobs/weekly.py`, `scheduler/com.cassiayue.investing-tool.weekly.plist`, `tests/unit/test_weekly.py` | Wires `sector_rotation.compute()` → `macro_regime.compute()` → `screener.run()` — arch-design.md §17/ADR-33. Neither signal module was ever called from any job before this; a real gap found while scoping, not part of the original Week 5 task list |
 
-**Week 5 exit criteria**: `screener.run('growth_momentum', date)` returns a ranked shortlist in < 10s on S&P 500 fixture data. Exclusion log written for non-passing tickers.
+**Week 5 exit criteria**: `screener.run('growth_momentum', date)` returns a ranked shortlist (`len <= profile's top_n`) where every returned ticker passes all of the profile's filters; exclusion log written for non-passing tickers. `jobs/weekly.py` runs end-to-end against seeded data with `job_log` status `success`.
 
 ---
 
