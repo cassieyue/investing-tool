@@ -4,7 +4,11 @@ Stores near-term calls + puts for a universe of tickers. Pure snapshot —
 refreshing a ticker deletes its prior rows and inserts the current chain;
 no historical accumulation.
 
-Manual trigger only (not wired into jobs/nightly.py):
+Called weekly from jobs/weekly.py (sp500 universe) — not nightly, since
+refresh() has no budget/throttle param like financial_ingestion/
+estimates_ingestion/corporate_actions_ingestion do; it processes its whole
+universe every call (~1,500-2,500 yfinance calls for sp500), and a 30-day-
+out snapshot doesn't need daily freshness. Can still be triggered manually:
     python3 -c "from data import options_ingestion; print(options_ingestion.refresh())"
 """
 import logging
