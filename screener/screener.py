@@ -8,6 +8,7 @@ two can never disagree.
 """
 import json
 import logging
+import re
 from pathlib import Path
 
 import yaml
@@ -20,6 +21,19 @@ logger = logging.getLogger(__name__)
 _PROFILES_DIR = Path(__file__).parent / "profiles"
 _EXCLUSIONS_DIR = Path("reports/output/exclusions")
 
+_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _validate_profile_name(profile_name: str) -> None:
+    if not _PROFILE_NAME_RE.match(profile_name):
+        raise ValueError(f"Invalid profile_name: {profile_name!r}")
+
+
+def _validate_as_of_date(as_of_date: str) -> None:
+    if not _DATE_RE.match(as_of_date):
+        raise ValueError(f"Invalid as_of_date: {as_of_date!r}")
+
 _RANKING_NORMALIZERS = {
     "sector_rank_score": lambda row: (11 - row["sector_rank"]) / 10 if row.get("sector_rank") is not None else None,
     "rs_vs_sector":      lambda row: row.get("rs_vs_sector"),
@@ -30,6 +44,7 @@ _RANKING_NORMALIZERS = {
 
 
 def _load_profile(profile_name: str) -> dict:
+    _validate_profile_name(profile_name)
     path = _PROFILES_DIR / f"{profile_name}.yaml"
     with open(path) as f:
         return yaml.safe_load(f)
@@ -126,6 +141,8 @@ def get_invalidation_conditions(profile_name: str) -> dict:
 
 
 def _write_exclusions(as_of_date: str, profile_name: str, exclusions: list[dict]) -> None:
+    _validate_as_of_date(as_of_date)
+    _validate_profile_name(profile_name)
     _EXCLUSIONS_DIR.mkdir(parents=True, exist_ok=True)
     path = _EXCLUSIONS_DIR / f"{as_of_date}-{profile_name}.json"
     with open(path, "w") as f:

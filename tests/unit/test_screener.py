@@ -207,3 +207,18 @@ def test_get_invalidation_conditions_returns_profile_dict(monkeypatch):
     monkeypatch.setattr(screener, "_load_profile", lambda name: _TEST_PROFILE)
     result = screener.get_invalidation_conditions("growth_momentum")
     assert result == {"rsi_above": 75, "sector_rank_below": 7, "price_below_200ma": True}
+
+
+def test_load_profile_rejects_path_traversal_in_profile_name():
+    with pytest.raises(ValueError):
+        screener._load_profile("../../../etc/passwd")
+
+
+def test_run_rejects_invalid_as_of_date_format(tmp_db):
+    with pytest.raises(ValueError):
+        screener.run("growth_momentum", "not-a-date")
+
+
+def test_write_exclusions_rejects_path_traversal_in_profile_name(tmp_path):
+    with pytest.raises(ValueError):
+        screener._write_exclusions("2026-08-26", "../../etc/passwd", [])
