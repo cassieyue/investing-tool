@@ -1,9 +1,16 @@
 """
-Financial catchup job — loads/refreshes fundamentals for all S&P 500 tickers.
+Financial catchup job — loads/refreshes fundamentals for S&P 500 tickers.
 Source: yfinance (free, no API key required, no daily rate limit).
 
-Run once after setup to populate all fundamentals, then weekly to catch
-new quarterly reports. The 90-day staleness gate skips tickers already fresh.
+NOT SCHEDULED — one-time/manual tool only. Originally intended to also run
+weekly, but jobs/nightly.py's Phase 0.5 fundamentals rotation (full active
+equity universe, oldest-first, budget-capped every night — see nightly.py's
+own comment: "replaces the old Monday-only sp500 call") now covers ongoing
+refresh; job_log confirms this has only run once, 2026-06-22, since nightly
+took over. Keep this around for its original purpose: populating fundamentals
+in bulk right after a from-scratch setup/DB rebuild, or an ad hoc sp500-only
+check, not as part of any recurring pipeline. The 90-day staleness gate
+skips tickers already fresh.
 
 Usage:
     python3 jobs/financial_catchup.py              # all stale tickers
