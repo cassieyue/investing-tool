@@ -3,6 +3,11 @@ Unit tests for jobs/weekly.py. All four steps (sector_rotation, macro_regime,
 screener, options_ingestion) are mocked — this file tests weekly.py's own
 orchestration (call order/args, job_status accumulation, job_log write), not
 the underlying signal/screener/ingestion logic, which has its own test suites.
+
+jobs.weekly.date is also patched in every test so options_ingestion's
+today-vs-as_of_date skip check (it has no historical-chain capability) is
+driven by a controlled "wall clock" value, not whatever day the test suite
+actually runs on.
 """
 from unittest.mock import patch
 
@@ -25,15 +30,20 @@ AS_OF = "2026-08-31"
 
 def _mocked_run(as_of_date=AS_OF, sector_side_effect=None, macro_side_effect=None,
                  screener_side_effect=None, options_side_effect=None, options_failed=None,
-                 options_tickers_processed=1):
-    """Runs jobs.weekly.run(as_of_date) with all four dependencies mocked.
-    Returns the four mocks for call-assertion."""
+                 options_tickers_processed=1, wall_clock_date=None):
+    """Runs jobs.weekly.run(as_of_date) with all four dependencies mocked, plus
+    jobs.weekly.date.today() pinned to wall_clock_date (default: as_of_date,
+    i.e. "this is a live, non-backfill run" — the common case). Returns the
+    four dependency mocks for call-assertion."""
     import jobs.weekly as weekly
 
     with patch("jobs.weekly.sector_rotation") as mock_sector, \
          patch("jobs.weekly.macro_regime") as mock_macro, \
          patch("jobs.weekly.screener") as mock_screener, \
-         patch("jobs.weekly.options_ingestion") as mock_options:
+         patch("jobs.weekly.options_ingestion") as mock_options, \
+         patch("jobs.weekly.date") as mock_date:
+        mock_date.today.return_value.isoformat.return_value = wall_clock_date or as_of_date
+
         if sector_side_effect:
             mock_sector.compute.side_effect = sector_side_effect
         else:
@@ -106,7 +116,9 @@ def test_run_marks_partial_when_sector_rotation_returns_empty(tmp_db):
     with patch("jobs.weekly.sector_rotation") as mock_sector, \
          patch("jobs.weekly.macro_regime") as mock_macro, \
          patch("jobs.weekly.screener") as mock_screener, \
-         patch("jobs.weekly.options_ingestion") as mock_options:
+         patch("jobs.weekly.options_ingestion") as mock_options, \
+         patch("jobs.weekly.date") as mock_date:
+        mock_date.today.return_value.isoformat.return_value = AS_OF
         mock_sector.compute.return_value = []
         mock_macro.compute.return_value = {"regime_score": 4, "factors_used": 5, "regime": "Risk-On"}
         mock_screener.run.return_value = [{"ticker": "AAA", "rank": 1}]
@@ -186,7 +198,8 @@ def test_run_marks_partial_when_options_ingestion_fails(tmp_db):
 def test_run_marks_partial_when_some_options_tickers_fail(tmp_db):
     """A non-empty failed[] list from options_ingestion.refresh() is not an
     exception, but some tickers didn't actually get refreshed — must not
-    read as silent success."""
+    read as silent success. Also verifies the exact failed-ticker count
+    appears in error_message, not just the substring "options_ingestion"."""
     _mocked_run(options_failed=["AAPL", "MSFT"])
 
     row = connection.fetchone(
@@ -195,7 +208,7 @@ def test_run_marks_partial_when_some_options_tickers_fail(tmp_db):
     )
     assert row["status"] == "partial"
     assert row["rows_processed"] == 4
-    assert "options_ingestion" in row["error_message"]
+    assert "options_ingestion: 2 tickers failed" in row["error_message"]
 
 
 def test_run_marks_partial_when_options_ingestion_processes_zero_tickers(tmp_db):
@@ -252,3 +265,24 @@ def test_run_uses_todays_date_when_as_of_date_omitted(tmp_db):
     mock_macro.compute.assert_called_once_with(today)
     mock_screener.run.assert_called_once_with("growth_momentum", today)
     mock_options.refresh.assert_called_once_with(universe="sp500", max_days_out=30)
+
+
+def test_run_skips_options_ingestion_when_as_of_date_is_not_today(tmp_db):
+    """options_ingestion has no historical-chain capability (yfinance is
+    live-quote only) — a --date backfill/test run must skip it rather than
+    silently write today's live data under a job_log row tagged with a
+    different date."""
+    mock_sector, mock_macro, mock_screener, mock_options = _mocked_run(
+        as_of_date="2026-07-01", wall_clock_date=AS_OF,
+    )
+
+    mock_options.refresh.assert_not_called()
+
+    row = connection.fetchone(
+        "SELECT status, rows_processed, error_message FROM job_log WHERE job_name='weekly' ORDER BY id DESC LIMIT 1",
+        db_path=tmp_db,
+    )
+    # skipping is not a failure — sector/macro/screener all succeeded
+    assert row["status"] == "success"
+    assert row["rows_processed"] == 3
+    assert row["error_message"] is None
