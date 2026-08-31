@@ -104,10 +104,14 @@ def run(as_of_date: str = None) -> None:
         logger.exception("screener.run failed: %s", exc)
 
     # 4. Options chain snapshot — sp500 universe, independent of the
-    #    sector/macro/screener chain above.
+    #    sector/macro/screener chain above. rows_processed counts
+    #    tickers_processed, not contracts_loaded, to stay consistent with
+    #    every other step's entity-count convention (sectors ranked,
+    #    shortlisted candidates, a flat 1 for macro) rather than raw DB
+    #    rows written.
     try:
-        options_result = options_ingestion.refresh(universe=_OPTIONS_UNIVERSE)
-        rows_processed += options_result["contracts_loaded"]
+        options_result = options_ingestion.refresh(universe=_OPTIONS_UNIVERSE, max_days_out=30)
+        rows_processed += options_result["tickers_processed"]
         logger.info(
             "Options: tickers_processed=%d contracts_loaded=%d failed=%d",
             options_result["tickers_processed"], options_result["contracts_loaded"],
@@ -116,6 +120,9 @@ def run(as_of_date: str = None) -> None:
         if options_result["failed"]:
             job_status = "partial"
             errors.append(f"options_ingestion: {len(options_result['failed'])} tickers failed")
+        elif options_result["tickers_processed"] == 0:
+            job_status = "partial"
+            errors.append("options_ingestion: no tickers processed (empty universe?)")
     except Exception as exc:
         job_status = "partial"
         errors.append(f"options_ingestion: {exc}")
@@ -136,7 +143,9 @@ def run(as_of_date: str = None) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Weekly sector rotation + macro regime + screener run.")
+    parser = argparse.ArgumentParser(
+        description="Weekly sector rotation + macro regime + screener + options ingestion run."
+    )
     parser.add_argument("--date", default=None, help="As-of date (YYYY-MM-DD, default: today)")
     args = parser.parse_args()
 

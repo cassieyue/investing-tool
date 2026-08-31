@@ -24,7 +24,8 @@ AS_OF = "2026-08-31"
 
 
 def _mocked_run(as_of_date=AS_OF, sector_side_effect=None, macro_side_effect=None,
-                 screener_side_effect=None, options_side_effect=None, options_failed=None):
+                 screener_side_effect=None, options_side_effect=None, options_failed=None,
+                 options_tickers_processed=1):
     """Runs jobs.weekly.run(as_of_date) with all four dependencies mocked.
     Returns the four mocks for call-assertion."""
     import jobs.weekly as weekly
@@ -52,7 +53,7 @@ def _mocked_run(as_of_date=AS_OF, sector_side_effect=None, macro_side_effect=Non
             mock_options.refresh.side_effect = options_side_effect
         else:
             mock_options.refresh.return_value = {
-                "tickers_processed": 1, "contracts_loaded": 5,
+                "tickers_processed": options_tickers_processed, "contracts_loaded": 5,
                 "failed": options_failed or [],
             }
 
@@ -67,7 +68,7 @@ def test_run_calls_all_four_steps_with_as_of_date(tmp_db):
     mock_sector.compute.assert_called_once_with(AS_OF)
     mock_macro.compute.assert_called_once_with(AS_OF)
     mock_screener.run.assert_called_once_with("growth_momentum", AS_OF)
-    mock_options.refresh.assert_called_once_with(universe="sp500")
+    mock_options.refresh.assert_called_once_with(universe="sp500", max_days_out=30)
 
 
 def test_run_logs_success_and_sums_rows_processed(tmp_db):
@@ -78,8 +79,9 @@ def test_run_logs_success_and_sums_rows_processed(tmp_db):
         db_path=tmp_db,
     )
     assert row["status"] == "success"
-    # 1 sector row + 1 macro row + 1 shortlisted ticker + 5 contracts loaded
-    assert row["rows_processed"] == 8
+    # 1 sector row + 1 macro row + 1 shortlisted ticker + 1 options ticker processed
+    # (rows_processed counts entities processed, not raw contracts_loaded)
+    assert row["rows_processed"] == 4
     assert row["error_message"] is None
 
 
@@ -91,8 +93,8 @@ def test_run_marks_partial_when_sector_rotation_fails(tmp_db):
         db_path=tmp_db,
     )
     assert row["status"] == "partial"
-    # macro (1) + screener (1) + options (5) still counted; sector contributed 0
-    assert row["rows_processed"] == 7
+    # macro (1) + screener (1) + options (1) still counted; sector contributed 0
+    assert row["rows_processed"] == 3
     assert "sector_rotation" in row["error_message"]
 
 
@@ -117,7 +119,7 @@ def test_run_marks_partial_when_sector_rotation_returns_empty(tmp_db):
         db_path=tmp_db,
     )
     assert row["status"] == "partial"
-    assert row["rows_processed"] == 7
+    assert row["rows_processed"] == 3
     assert "sector_rotation" in row["error_message"]
 
 
@@ -126,7 +128,7 @@ def test_run_continues_to_macro_and_screener_when_sector_rotation_fails(tmp_db):
 
     mock_macro.compute.assert_called_once_with(AS_OF)
     mock_screener.run.assert_called_once_with("growth_momentum", AS_OF)
-    mock_options.refresh.assert_called_once_with(universe="sp500")
+    mock_options.refresh.assert_called_once_with(universe="sp500", max_days_out=30)
 
 
 def test_run_marks_partial_when_macro_regime_fails(tmp_db):
@@ -137,8 +139,8 @@ def test_run_marks_partial_when_macro_regime_fails(tmp_db):
         db_path=tmp_db,
     )
     assert row["status"] == "partial"
-    # sector (1) + screener (1) + options (5) still counted; macro contributed 0
-    assert row["rows_processed"] == 7
+    # sector (1) + screener (1) + options (1) still counted; macro contributed 0
+    assert row["rows_processed"] == 3
     assert "macro_regime" in row["error_message"]
 
 
@@ -146,7 +148,7 @@ def test_run_continues_to_screener_when_macro_regime_fails(tmp_db):
     mock_sector, mock_macro, mock_screener, mock_options = _mocked_run(macro_side_effect=Exception("boom"))
 
     mock_screener.run.assert_called_once_with("growth_momentum", AS_OF)
-    mock_options.refresh.assert_called_once_with(universe="sp500")
+    mock_options.refresh.assert_called_once_with(universe="sp500", max_days_out=30)
 
 
 def test_run_marks_partial_when_screener_fails(tmp_db):
@@ -157,15 +159,15 @@ def test_run_marks_partial_when_screener_fails(tmp_db):
         db_path=tmp_db,
     )
     assert row["status"] == "partial"
-    # sector (1) + macro (1) + options (5) still counted; screener contributed 0
-    assert row["rows_processed"] == 7
+    # sector (1) + macro (1) + options (1) still counted; screener contributed 0
+    assert row["rows_processed"] == 3
     assert "screener" in row["error_message"]
 
 
 def test_run_continues_to_options_when_screener_fails(tmp_db):
     mock_sector, mock_macro, mock_screener, mock_options = _mocked_run(screener_side_effect=Exception("boom"))
 
-    mock_options.refresh.assert_called_once_with(universe="sp500")
+    mock_options.refresh.assert_called_once_with(universe="sp500", max_days_out=30)
 
 
 def test_run_marks_partial_when_options_ingestion_fails(tmp_db):
@@ -192,7 +194,21 @@ def test_run_marks_partial_when_some_options_tickers_fail(tmp_db):
         db_path=tmp_db,
     )
     assert row["status"] == "partial"
-    assert row["rows_processed"] == 8
+    assert row["rows_processed"] == 4
+    assert "options_ingestion" in row["error_message"]
+
+
+def test_run_marks_partial_when_options_ingestion_processes_zero_tickers(tmp_db):
+    """tickers_processed == 0 with no exception and no failed[] entries (e.g.
+    an empty universe) must not read as silent success either."""
+    _mocked_run(options_tickers_processed=0)
+
+    row = connection.fetchone(
+        "SELECT status, rows_processed, error_message FROM job_log WHERE job_name='weekly' ORDER BY id DESC LIMIT 1",
+        db_path=tmp_db,
+    )
+    assert row["status"] == "partial"
+    assert row["rows_processed"] == 3
     assert "options_ingestion" in row["error_message"]
 
 
@@ -235,4 +251,4 @@ def test_run_uses_todays_date_when_as_of_date_omitted(tmp_db):
     mock_sector.compute.assert_called_once_with(today)
     mock_macro.compute.assert_called_once_with(today)
     mock_screener.run.assert_called_once_with("growth_momentum", today)
-    mock_options.refresh.assert_called_once_with(universe="sp500")
+    mock_options.refresh.assert_called_once_with(universe="sp500", max_days_out=30)
