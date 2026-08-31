@@ -109,24 +109,41 @@ def run(as_of_date: str = None) -> None:
     #    every other step's entity-count convention (sectors ranked,
     #    shortlisted candidates, a flat 1 for macro) rather than raw DB
     #    rows written.
-    try:
-        options_result = options_ingestion.refresh(universe=_OPTIONS_UNIVERSE, max_days_out=30)
-        rows_processed += options_result["tickers_processed"]
+    #
+    #    options_ingestion.refresh() has no as_of_date param and can't be
+    #    given one: yfinance's .options/.option_chain() are live-quote
+    #    APIs with no historical-chain endpoint, so there is no way to
+    #    fetch "the options chain as it was on 2026-07-01" — only "right
+    #    now". Threading `today` through anyway would mislabel live data
+    #    as historical, which is worse than not running it. So this step
+    #    only runs when `today` is the actual current date; a --date
+    #    backfill/test run skips it with a clear reason instead of
+    #    silently overwriting options_chains with live data under a
+    #    job_log row tagged with a different, unrelated date.
+    if today == date.today().isoformat():
+        try:
+            options_result = options_ingestion.refresh(universe=_OPTIONS_UNIVERSE, max_days_out=30)
+            rows_processed += options_result["tickers_processed"]
+            logger.info(
+                "Options: tickers_processed=%d contracts_loaded=%d failed=%d",
+                options_result["tickers_processed"], options_result["contracts_loaded"],
+                len(options_result["failed"]),
+            )
+            if options_result["failed"]:
+                job_status = "partial"
+                errors.append(f"options_ingestion: {len(options_result['failed'])} tickers failed")
+            elif options_result["tickers_processed"] == 0:
+                job_status = "partial"
+                errors.append("options_ingestion: no tickers processed (empty universe?)")
+        except Exception as exc:
+            job_status = "partial"
+            errors.append(f"options_ingestion: {exc}")
+            logger.exception("options_ingestion.refresh failed: %s", exc)
+    else:
         logger.info(
-            "Options: tickers_processed=%d contracts_loaded=%d failed=%d",
-            options_result["tickers_processed"], options_result["contracts_loaded"],
-            len(options_result["failed"]),
+            "Options: skipped — as_of_date=%s is not today, and options_ingestion has no "
+            "historical-chain capability (yfinance is live-quote only)", today,
         )
-        if options_result["failed"]:
-            job_status = "partial"
-            errors.append(f"options_ingestion: {len(options_result['failed'])} tickers failed")
-        elif options_result["tickers_processed"] == 0:
-            job_status = "partial"
-            errors.append("options_ingestion: no tickers processed (empty universe?)")
-    except Exception as exc:
-        job_status = "partial"
-        errors.append(f"options_ingestion: {exc}")
-        logger.exception("options_ingestion.refresh failed: %s", exc)
 
     error_message = "; ".join(errors) if errors else None
 
