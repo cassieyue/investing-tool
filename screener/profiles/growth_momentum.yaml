@@ -1,0 +1,28 @@
+name: growth_momentum
+description: Stocks in uptrend, leading sector, strong fundamentals
+
+filters:
+  above_50ma: true
+  above_200ma: true
+  rsi_min: 40
+  rsi_max: 70
+  rs_vs_sector_min: 1.0       # outperforming sector ETF
+  sector_rank_max: 5           # in top 5 ranked sectors
+  market_cap_min_B: 2          # $2B minimum
+  revenue_growth_ttm_min: 0.05 # 5% TTM revenue growth
+
+ranking:
+  weights:
+    sector_rank_score: 0.30    # inverse rank (11 - rank) / 10
+    rs_vs_sector: 0.25
+    rsi_score: 0.20            # normalized: (rsi - 40) / 30
+    ma_alignment: 0.15         # 1 if true, 0 if false
+    revenue_growth: 0.10
+
+output:
+  top_n: 10
+
+invalidation:
+  rsi_above: 75
+  sector_rank_below: 7
+  price_below_200ma: true
