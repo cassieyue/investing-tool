@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Weekly: sector rotation + macro regime + screener run. Monday, 7:00 AM local time.
+  Install:   launchctl load ~/Library/LaunchAgents/com.cassiayue.investing-tool.weekly.plist
+  Uninstall: launchctl unload ~/Library/LaunchAgents/com.cassiayue.investing-tool.weekly.plist
+  See dev/arch-design.md ADR-11 for why launchd (not cron) — catches up a
+  missed run automatically when the machine wakes, instead of skipping it.
+
+  IMPORTANT: invoked as `-m jobs.weekly`, not the script path directly —
+  see nightly.plist's comment for why (config/db/data aren't importable
+  the other way).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.cassiayue.investing-tool.weekly</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Library/Frameworks/Python.framework/Versions/3.14/bin/python3</string>
+    <string>-m</string>
+    <string>jobs.weekly</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/cassiayue/Documents/projects/investing-tool</string>
+  <key>StandardOutPath</key><string>/Users/cassiayue/Documents/projects/investing-tool/logs/weekly.log</string>
+  <key>StandardErrorPath</key><string>/Users/cassiayue/Documents/projects/investing-tool/logs/weekly.log</string>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key><integer>1</integer>
+    <key>Hour</key><integer>7</integer>
+    <key>Minute</key><integer>0</integer>
+  </dict>
+</dict>
+</plist>
