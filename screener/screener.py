@@ -13,13 +13,14 @@ from pathlib import Path
 
 import yaml
 
+import config
 from db import connection
 from screener import explainer
 
 logger = logging.getLogger(__name__)
 
 _PROFILES_DIR = Path(__file__).parent / "profiles"
-_EXCLUSIONS_DIR = Path("reports/output/exclusions")
+_EXCLUSIONS_DIR = config.BASE_DIR / "reports" / "output" / "exclusions"
 
 _PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -63,9 +64,9 @@ def _candidate_rows(universe: str, as_of_date: str) -> list[dict]:
                sr.rank AS sector_rank
            FROM securities s
            JOIN security_universe_tags t ON s.ticker = t.ticker AND t.tag = ?
-           JOIN security_trend st ON st.ticker = s.ticker
+           LEFT JOIN security_trend st ON st.ticker = s.ticker
                 AND st.date = (SELECT MAX(date) FROM security_trend WHERE date <= ?)
-           JOIN financials f ON f.ticker = s.ticker AND f.period_type = 'ttm'
+           LEFT JOIN financials f ON f.ticker = s.ticker AND f.period_type = 'ttm'
            LEFT JOIN sector_ranks sr ON sr.sector = s.sector
                 AND sr.date = (SELECT MAX(date) FROM sector_ranks WHERE date <= ?)
            WHERE s.active = 1 AND s.security_type = 'equity'""",
@@ -89,6 +90,8 @@ def _candidate_rows(universe: str, as_of_date: str) -> list[dict]:
 def _composite_score(row: dict, weights: dict) -> float:
     score = 0.0
     for factor_name, weight in weights.items():
+        if factor_name not in _RANKING_NORMALIZERS:
+            raise ValueError(f"Unknown ranking factor {factor_name!r} in profile")
         value = _RANKING_NORMALIZERS[factor_name](row)
         if value is None:
             continue
@@ -103,7 +106,19 @@ def run(profile_name: str, as_of_date: str, universe: str = "sp500") -> list[dic
     filter via explainer.explain(), rank passing rows by composite score,
     and return the top_n. Writes excluded tickers + reasons to
     reports/output/exclusions/{as_of_date}-{profile_name}.json.
+
+    KNOWN LIMITATION: unlike security_trend/sector_ranks, the financials
+    join is not date-scoped to as_of_date — the financials table only ever
+    retains the single latest TTM row per ticker (see
+    data/financial_ingestion.py's _upsert_ttm, an INSERT OR REPLACE with no
+    history), so there is no point-in-time TTM data to join against. Calls
+    with as_of_date != today will use today's TTM financials regardless of
+    as_of_date, a look-ahead bias for any historical/backtest use of this
+    function. Fixing this requires retaining historical TTM snapshots, out
+    of scope here.
     """
+    _validate_profile_name(profile_name)
+    _validate_as_of_date(as_of_date)
     profile = _load_profile(profile_name)
     candidates = _candidate_rows(universe, as_of_date)
 

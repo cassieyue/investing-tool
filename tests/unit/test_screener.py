@@ -222,3 +222,53 @@ def test_run_rejects_invalid_as_of_date_format(tmp_db):
 def test_write_exclusions_rejects_path_traversal_in_profile_name(tmp_path):
     with pytest.raises(ValueError):
         screener._write_exclusions("2026-08-26", "../../etc/passwd", [])
+
+
+def test_exclusions_dir_defaults_under_repo_base_dir():
+    assert screener._EXCLUSIONS_DIR == config.BASE_DIR / "reports" / "output" / "exclusions"
+
+
+def test_run_logs_exclusion_for_ticker_missing_security_trend_row(tmp_db, monkeypatch):
+    """A tagged, active ticker with no security_trend row must still show up
+    in the exclusions log (with a real reason), not vanish silently."""
+    monkeypatch.setattr(screener, "_load_profile", lambda name: _TEST_PROFILE)
+    exclusions_dir = __import__("pathlib").Path(tmp_db).parent / "exclusions"
+    monkeypatch.setattr(screener, "_EXCLUSIONS_DIR", exclusions_dir)
+
+    _seed_security(tmp_db, "NOTREND")
+    _seed_financials(tmp_db, "NOTREND", revenue_growth_ttm=0.10)
+    _seed_sector_rank(tmp_db, "Technology", AS_OF, 3)
+
+    shortlist = screener.run("growth_momentum", AS_OF)
+
+    assert "NOTREND" not in [row["ticker"] for row in shortlist]
+    import json
+    data = json.loads((exclusions_dir / f"{AS_OF}-growth_momentum.json").read_text())
+    assert any(entry["ticker"] == "NOTREND" for entry in data)
+
+
+def test_run_logs_exclusion_for_ticker_missing_financials_row(tmp_db, monkeypatch):
+    """A tagged, active ticker with no financials row must still show up
+    in the exclusions log (with a real reason), not vanish silently."""
+    monkeypatch.setattr(screener, "_load_profile", lambda name: _TEST_PROFILE)
+    exclusions_dir = __import__("pathlib").Path(tmp_db).parent / "exclusions"
+    monkeypatch.setattr(screener, "_EXCLUSIONS_DIR", exclusions_dir)
+
+    _seed_security(tmp_db, "NOFIN")
+    _seed_trend(tmp_db, "NOFIN", AS_OF, above_50ma=True, above_200ma=True,
+                ma_alignment=True, rsi=55, rs_vs_sector=1.1)
+    _seed_sector_rank(tmp_db, "Technology", AS_OF, 3)
+
+    shortlist = screener.run("growth_momentum", AS_OF)
+
+    assert "NOFIN" not in [row["ticker"] for row in shortlist]
+    import json
+    data = json.loads((exclusions_dir / f"{AS_OF}-growth_momentum.json").read_text())
+    assert any(entry["ticker"] == "NOFIN" for entry in data)
+
+
+def test_composite_score_raises_on_unknown_ranking_factor():
+    profile = {**_TEST_PROFILE, "ranking": {"weights": {"not_a_real_factor": 1.0}}}
+    row = {"ticker": "AAA"}
+    with pytest.raises(ValueError):
+        screener._composite_score(row, profile["ranking"]["weights"])

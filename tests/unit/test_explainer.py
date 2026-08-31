@@ -114,3 +114,9 @@ def test_explain_missing_field_treated_as_fail():
     result = explainer.explain("CCC", row, _PROFILE)
     assert result["passed_all"] is False
     assert result["filters"]["market_cap_min_B"]["passed"] is False
+
+
+def test_explain_unknown_filter_name_raises():
+    profile = {"filters": {"not_a_real_filter": 5}}
+    with pytest.raises(ValueError):
+        explainer.explain("DDD", {}, profile)

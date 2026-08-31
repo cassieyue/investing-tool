@@ -50,6 +50,8 @@ def explain(ticker: str, row: dict, profile: dict) -> dict:
     filters_result = {}
     passed_all = True
     for filter_name, filter_value in profile["filters"].items():
+        if filter_name not in _FIELD_FOR_FILTER:
+            raise ValueError(f"Unknown filter name {filter_name!r} in profile")
         field = _FIELD_FOR_FILTER[filter_name]
         actual_value = row.get(field)
         passed = evaluate_filter(filter_name, filter_value, actual_value)
