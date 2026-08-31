@@ -9,6 +9,7 @@ two can never disagree.
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -105,7 +106,9 @@ def run(profile_name: str, as_of_date: str, universe: str = "sp500") -> list[dic
     (latest security_trend/sector_ranks rows on or before that date),
     filter via explainer.explain(), rank passing rows by composite score,
     and return the top_n. Writes excluded tickers + reasons to
-    reports/output/exclusions/{as_of_date}-{profile_name}.json.
+    reports/output/exclusions/{as_of_date}-{profile_name}.json, and
+    materializes the shortlist itself into screener_runs (arch-design.md
+    §4 step 4 — read by the future MCP get_screener_output tool).
 
     KNOWN LIMITATION: unlike security_trend/sector_ranks, the financials
     join is not date-scoped to as_of_date — the financials table only ever
@@ -145,6 +148,7 @@ def run(profile_name: str, as_of_date: str, universe: str = "sp500") -> list[dic
         row["rank"] = i + 1
 
     _write_exclusions(as_of_date, profile_name, exclusions)
+    _write_screener_run(as_of_date, profile_name, shortlist)
 
     return shortlist
 
@@ -162,3 +166,22 @@ def _write_exclusions(as_of_date: str, profile_name: str, exclusions: list[dict]
     path = _EXCLUSIONS_DIR / f"{as_of_date}-{profile_name}.json"
     with open(path, "w") as f:
         json.dump(exclusions, f, indent=2)
+
+
+def _write_screener_run(as_of_date: str, profile_name: str, shortlist: list[dict]) -> None:
+    """Materialize the shortlist into screener_runs, keyed by (run_date,
+    profile) — a rerun for the same date/profile replaces the prior row
+    rather than accumulating duplicates (matches sector_ranks/macro_signals'
+    existing INSERT OR REPLACE upsert pattern)."""
+    _validate_as_of_date(as_of_date)
+    _validate_profile_name(profile_name)
+    # dev/api-spec.md's computed_at convention is Z-suffixed (e.g.
+    # "2026-06-22T07:08:44Z"), not Python's default "+00:00" offset —
+    # match it so a future MCP get_screener_output handler doesn't need
+    # to normalize two different UTC timestamp formats.
+    computed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    connection.execute(
+        """INSERT OR REPLACE INTO screener_runs (run_date, profile, shortlist_json, computed_at)
+           VALUES (?, ?, ?, ?)""",
+        (as_of_date, profile_name, json.dumps(shortlist), computed_at),
+    )

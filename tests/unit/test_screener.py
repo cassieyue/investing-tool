@@ -184,6 +184,79 @@ def test_run_writes_exclusions_json(tmp_db, monkeypatch, tmp_path):
     assert any(entry["ticker"] == "CCC" for entry in data)
 
 
+def test_run_writes_screener_run_row(tmp_db, monkeypatch):
+    monkeypatch.setattr(screener, "_load_profile", lambda name: _TEST_PROFILE)
+    monkeypatch.setattr(screener, "_EXCLUSIONS_DIR", __import__("pathlib").Path(tmp_db).parent / "exclusions")
+
+    _seed_passing_ticker(tmp_db, "AAA", sector_rank=2, rsi=55, rs_vs_sector=1.15,
+                         ma_alignment=True, revenue_growth=0.12)
+
+    screener.run("growth_momentum", AS_OF)
+
+    row = connection.fetchone(
+        "SELECT run_date, profile, shortlist_json, computed_at FROM screener_runs "
+        "WHERE run_date=? AND profile='growth_momentum'",
+        (AS_OF,), db_path=tmp_db,
+    )
+    assert row is not None
+    import json
+    from datetime import datetime
+    # Z-suffixed UTC ISO 8601, matching dev/api-spec.md's computed_at convention
+    assert row["computed_at"].endswith("Z")
+    datetime.fromisoformat(row["computed_at"].replace("Z", "+00:00"))
+
+    shortlist = json.loads(row["shortlist_json"])
+    assert [r["ticker"] for r in shortlist] == ["AAA"]
+    # round-trip type fidelity — above_50ma/ma_alignment must survive the
+    # JSON round-trip as real booleans, not the 0/1 ints SQLite returns
+    # (screener.py's _candidate_rows() coerces these before this point)
+    assert shortlist[0]["ma_alignment"] is True
+    assert isinstance(shortlist[0]["sector_rank"], int)
+    assert isinstance(shortlist[0]["composite_score"], float)
+
+
+def test_run_writes_empty_shortlist_to_screener_run(tmp_db, monkeypatch):
+    """Zero candidates passing all filters is a plausible weekly outcome —
+    must still write a valid (empty-array) screener_runs row, not skip it."""
+    monkeypatch.setattr(screener, "_load_profile", lambda name: _TEST_PROFILE)
+    monkeypatch.setattr(screener, "_EXCLUSIONS_DIR", __import__("pathlib").Path(tmp_db).parent / "exclusions")
+
+    _seed_security(tmp_db, "CCC")
+    _seed_trend(tmp_db, "CCC", AS_OF, above_50ma=True, above_200ma=False,
+                ma_alignment=False, rsi=55, rs_vs_sector=1.1)
+    _seed_financials(tmp_db, "CCC", revenue_growth_ttm=0.10)
+    _seed_sector_rank(tmp_db, "Technology", AS_OF, 3)
+
+    screener.run("growth_momentum", AS_OF)
+
+    row = connection.fetchone(
+        "SELECT shortlist_json FROM screener_runs WHERE run_date=? AND profile='growth_momentum'",
+        (AS_OF,), db_path=tmp_db,
+    )
+    assert row is not None
+    import json
+    assert json.loads(row["shortlist_json"]) == []
+
+
+def test_run_replaces_prior_screener_run_row_on_rerun(tmp_db, monkeypatch):
+    """(run_date, profile) is UNIQUE — rerunning for the same date/profile
+    must replace the row, not accumulate a second one."""
+    monkeypatch.setattr(screener, "_load_profile", lambda name: _TEST_PROFILE)
+    monkeypatch.setattr(screener, "_EXCLUSIONS_DIR", __import__("pathlib").Path(tmp_db).parent / "exclusions")
+
+    _seed_passing_ticker(tmp_db, "AAA", sector_rank=2, rsi=55, rs_vs_sector=1.15,
+                         ma_alignment=True, revenue_growth=0.12)
+
+    screener.run("growth_momentum", AS_OF)
+    screener.run("growth_momentum", AS_OF)
+
+    count = connection.fetchone(
+        "SELECT COUNT(*) AS n FROM screener_runs WHERE run_date=? AND profile='growth_momentum'",
+        (AS_OF,), db_path=tmp_db,
+    )
+    assert count["n"] == 1
+
+
 def test_run_uses_latest_available_date_not_exact_match(tmp_db, monkeypatch):
     """security_trend/sector_ranks are dated the prior Friday; as_of_date is
     the following Monday — screener must still find the candidate."""
