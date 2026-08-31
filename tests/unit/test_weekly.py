@@ -1,8 +1,8 @@
 """
-Unit tests for jobs/weekly.py. All three steps (sector_rotation, macro_regime,
-screener) are mocked — this file tests weekly.py's own orchestration
-(call order/args, job_status accumulation, job_log write), not the
-underlying signal/screener logic, which has its own test suites.
+Unit tests for jobs/weekly.py. All four steps (sector_rotation, macro_regime,
+screener, options_ingestion) are mocked — this file tests weekly.py's own
+orchestration (call order/args, job_status accumulation, job_log write), not
+the underlying signal/screener/ingestion logic, which has its own test suites.
 """
 from unittest.mock import patch
 
@@ -23,14 +23,17 @@ def tmp_db(tmp_path):
 AS_OF = "2026-08-31"
 
 
-def _mocked_run(as_of_date=AS_OF, sector_side_effect=None, macro_side_effect=None, screener_side_effect=None):
-    """Runs jobs.weekly.run(as_of_date) with all three dependencies mocked.
-    Returns the three mocks for call-assertion."""
+def _mocked_run(as_of_date=AS_OF, sector_side_effect=None, macro_side_effect=None,
+                 screener_side_effect=None, options_side_effect=None, options_failed=None,
+                 options_tickers_processed=1):
+    """Runs jobs.weekly.run(as_of_date) with all four dependencies mocked.
+    Returns the four mocks for call-assertion."""
     import jobs.weekly as weekly
 
     with patch("jobs.weekly.sector_rotation") as mock_sector, \
          patch("jobs.weekly.macro_regime") as mock_macro, \
-         patch("jobs.weekly.screener") as mock_screener:
+         patch("jobs.weekly.screener") as mock_screener, \
+         patch("jobs.weekly.options_ingestion") as mock_options:
         if sector_side_effect:
             mock_sector.compute.side_effect = sector_side_effect
         else:
@@ -46,17 +49,26 @@ def _mocked_run(as_of_date=AS_OF, sector_side_effect=None, macro_side_effect=Non
         else:
             mock_screener.run.return_value = [{"ticker": "AAA", "rank": 1}]
 
+        if options_side_effect:
+            mock_options.refresh.side_effect = options_side_effect
+        else:
+            mock_options.refresh.return_value = {
+                "tickers_processed": options_tickers_processed, "contracts_loaded": 5,
+                "failed": options_failed or [],
+            }
+
         weekly.run(as_of_date=as_of_date)
 
-    return mock_sector, mock_macro, mock_screener
+    return mock_sector, mock_macro, mock_screener, mock_options
 
 
-def test_run_calls_all_three_steps_with_as_of_date(tmp_db):
-    mock_sector, mock_macro, mock_screener = _mocked_run()
+def test_run_calls_all_four_steps_with_as_of_date(tmp_db):
+    mock_sector, mock_macro, mock_screener, mock_options = _mocked_run()
 
     mock_sector.compute.assert_called_once_with(AS_OF)
     mock_macro.compute.assert_called_once_with(AS_OF)
     mock_screener.run.assert_called_once_with("growth_momentum", AS_OF)
+    mock_options.refresh.assert_called_once_with(universe="sp500", max_days_out=30)
 
 
 def test_run_logs_success_and_sums_rows_processed(tmp_db):
@@ -67,8 +79,9 @@ def test_run_logs_success_and_sums_rows_processed(tmp_db):
         db_path=tmp_db,
     )
     assert row["status"] == "success"
-    # 1 sector row + 1 macro row + 1 shortlisted ticker
-    assert row["rows_processed"] == 3
+    # 1 sector row + 1 macro row + 1 shortlisted ticker + 1 options ticker processed
+    # (rows_processed counts entities processed, not raw contracts_loaded)
+    assert row["rows_processed"] == 4
     assert row["error_message"] is None
 
 
@@ -80,8 +93,8 @@ def test_run_marks_partial_when_sector_rotation_fails(tmp_db):
         db_path=tmp_db,
     )
     assert row["status"] == "partial"
-    # macro (1) + screener (1) still counted; sector contributed 0
-    assert row["rows_processed"] == 2
+    # macro (1) + screener (1) + options (1) still counted; sector contributed 0
+    assert row["rows_processed"] == 3
     assert "sector_rotation" in row["error_message"]
 
 
@@ -92,10 +105,12 @@ def test_run_marks_partial_when_sector_rotation_returns_empty(tmp_db):
 
     with patch("jobs.weekly.sector_rotation") as mock_sector, \
          patch("jobs.weekly.macro_regime") as mock_macro, \
-         patch("jobs.weekly.screener") as mock_screener:
+         patch("jobs.weekly.screener") as mock_screener, \
+         patch("jobs.weekly.options_ingestion") as mock_options:
         mock_sector.compute.return_value = []
         mock_macro.compute.return_value = {"regime_score": 4, "factors_used": 5, "regime": "Risk-On"}
         mock_screener.run.return_value = [{"ticker": "AAA", "rank": 1}]
+        mock_options.refresh.return_value = {"tickers_processed": 1, "contracts_loaded": 5, "failed": []}
 
         weekly.run(as_of_date=AS_OF)
 
@@ -104,15 +119,16 @@ def test_run_marks_partial_when_sector_rotation_returns_empty(tmp_db):
         db_path=tmp_db,
     )
     assert row["status"] == "partial"
-    assert row["rows_processed"] == 2
+    assert row["rows_processed"] == 3
     assert "sector_rotation" in row["error_message"]
 
 
 def test_run_continues_to_macro_and_screener_when_sector_rotation_fails(tmp_db):
-    mock_sector, mock_macro, mock_screener = _mocked_run(sector_side_effect=Exception("boom"))
+    mock_sector, mock_macro, mock_screener, mock_options = _mocked_run(sector_side_effect=Exception("boom"))
 
     mock_macro.compute.assert_called_once_with(AS_OF)
     mock_screener.run.assert_called_once_with("growth_momentum", AS_OF)
+    mock_options.refresh.assert_called_once_with(universe="sp500", max_days_out=30)
 
 
 def test_run_marks_partial_when_macro_regime_fails(tmp_db):
@@ -123,15 +139,16 @@ def test_run_marks_partial_when_macro_regime_fails(tmp_db):
         db_path=tmp_db,
     )
     assert row["status"] == "partial"
-    # sector (1) + screener (1) still counted; macro contributed 0
-    assert row["rows_processed"] == 2
+    # sector (1) + screener (1) + options (1) still counted; macro contributed 0
+    assert row["rows_processed"] == 3
     assert "macro_regime" in row["error_message"]
 
 
 def test_run_continues_to_screener_when_macro_regime_fails(tmp_db):
-    mock_sector, mock_macro, mock_screener = _mocked_run(macro_side_effect=Exception("boom"))
+    mock_sector, mock_macro, mock_screener, mock_options = _mocked_run(macro_side_effect=Exception("boom"))
 
     mock_screener.run.assert_called_once_with("growth_momentum", AS_OF)
+    mock_options.refresh.assert_called_once_with(universe="sp500", max_days_out=30)
 
 
 def test_run_marks_partial_when_screener_fails(tmp_db):
@@ -142,16 +159,65 @@ def test_run_marks_partial_when_screener_fails(tmp_db):
         db_path=tmp_db,
     )
     assert row["status"] == "partial"
-    # sector (1) + macro (1) still counted; screener contributed 0
-    assert row["rows_processed"] == 2
+    # sector (1) + macro (1) + options (1) still counted; screener contributed 0
+    assert row["rows_processed"] == 3
     assert "screener" in row["error_message"]
 
 
-def test_run_writes_job_log_when_all_three_steps_fail(tmp_db):
+def test_run_continues_to_options_when_screener_fails(tmp_db):
+    mock_sector, mock_macro, mock_screener, mock_options = _mocked_run(screener_side_effect=Exception("boom"))
+
+    mock_options.refresh.assert_called_once_with(universe="sp500", max_days_out=30)
+
+
+def test_run_marks_partial_when_options_ingestion_fails(tmp_db):
+    _mocked_run(options_side_effect=Exception("boom"))
+
+    row = connection.fetchone(
+        "SELECT status, rows_processed, error_message FROM job_log WHERE job_name='weekly' ORDER BY id DESC LIMIT 1",
+        db_path=tmp_db,
+    )
+    assert row["status"] == "partial"
+    # sector (1) + macro (1) + screener (1) still counted; options contributed 0
+    assert row["rows_processed"] == 3
+    assert "options_ingestion" in row["error_message"]
+
+
+def test_run_marks_partial_when_some_options_tickers_fail(tmp_db):
+    """A non-empty failed[] list from options_ingestion.refresh() is not an
+    exception, but some tickers didn't actually get refreshed — must not
+    read as silent success."""
+    _mocked_run(options_failed=["AAPL", "MSFT"])
+
+    row = connection.fetchone(
+        "SELECT status, rows_processed, error_message FROM job_log WHERE job_name='weekly' ORDER BY id DESC LIMIT 1",
+        db_path=tmp_db,
+    )
+    assert row["status"] == "partial"
+    assert row["rows_processed"] == 4
+    assert "options_ingestion" in row["error_message"]
+
+
+def test_run_marks_partial_when_options_ingestion_processes_zero_tickers(tmp_db):
+    """tickers_processed == 0 with no exception and no failed[] entries (e.g.
+    an empty universe) must not read as silent success either."""
+    _mocked_run(options_tickers_processed=0)
+
+    row = connection.fetchone(
+        "SELECT status, rows_processed, error_message FROM job_log WHERE job_name='weekly' ORDER BY id DESC LIMIT 1",
+        db_path=tmp_db,
+    )
+    assert row["status"] == "partial"
+    assert row["rows_processed"] == 3
+    assert "options_ingestion" in row["error_message"]
+
+
+def test_run_writes_job_log_when_all_four_steps_fail(tmp_db):
     _mocked_run(
         sector_side_effect=Exception("a"),
         macro_side_effect=Exception("b"),
         screener_side_effect=Exception("c"),
+        options_side_effect=Exception("d"),
     )
 
     row = connection.fetchone(
@@ -163,6 +229,7 @@ def test_run_writes_job_log_when_all_three_steps_fail(tmp_db):
     assert "sector_rotation" in row["error_message"]
     assert "macro_regime" in row["error_message"]
     assert "screener" in row["error_message"]
+    assert "options_ingestion" in row["error_message"]
 
 
 def test_run_uses_todays_date_when_as_of_date_omitted(tmp_db):
@@ -171,10 +238,12 @@ def test_run_uses_todays_date_when_as_of_date_omitted(tmp_db):
 
     with patch("jobs.weekly.sector_rotation") as mock_sector, \
          patch("jobs.weekly.macro_regime") as mock_macro, \
-         patch("jobs.weekly.screener") as mock_screener:
+         patch("jobs.weekly.screener") as mock_screener, \
+         patch("jobs.weekly.options_ingestion") as mock_options:
         mock_sector.compute.return_value = []
         mock_macro.compute.return_value = {"regime_score": 0, "factors_used": 0, "regime": "Neutral"}
         mock_screener.run.return_value = []
+        mock_options.refresh.return_value = {"tickers_processed": 0, "contracts_loaded": 0, "failed": []}
 
         weekly.run()
 
@@ -182,3 +251,4 @@ def test_run_uses_todays_date_when_as_of_date_omitted(tmp_db):
     mock_sector.compute.assert_called_once_with(today)
     mock_macro.compute.assert_called_once_with(today)
     mock_screener.run.assert_called_once_with("growth_momentum", today)
+    mock_options.refresh.assert_called_once_with(universe="sp500", max_days_out=30)

@@ -6,6 +6,13 @@ Weekly job — runs Monday 7:00 AM local time, before market open.
 3. Screener run, growth_momentum profile (screener/screener.py) — ranks
    candidates from security_trend/sector_ranks/financials, writes the
    exclusion log
+4. Options chain snapshot (data/options_ingestion.py) — sp500 universe,
+   30-day-out window. Weekly, not nightly: options_ingestion.refresh() has
+   no budget/throttle param (unlike financial_ingestion/estimates_ingestion/
+   corporate_actions_ingestion) — it processes its whole universe every
+   call, ~1,500-2,500 yfinance calls for sp500. A 30-day snapshot doesn't
+   need daily freshness, so weekly avoids adding that load to the already-
+   long nightly run.
 
 Per ADR-33 (dev/arch-design.md §17.1): fred_ingestion.fetch_latest() is
 intentionally NOT called here — jobs/nightly.py already refreshes fred_data
@@ -32,11 +39,13 @@ logging.basicConfig(
 )
 logger = logging.getLogger("weekly")
 
+from data import options_ingestion
 from db import connection
 from signals import sector_rotation, macro_regime
 from screener import screener
 
 _SCREENER_PROFILE = "growth_momentum"
+_OPTIONS_UNIVERSE = "sp500"
 
 
 def run(as_of_date: str = None) -> None:
@@ -94,6 +103,31 @@ def run(as_of_date: str = None) -> None:
         errors.append(f"screener: {exc}")
         logger.exception("screener.run failed: %s", exc)
 
+    # 4. Options chain snapshot — sp500 universe, independent of the
+    #    sector/macro/screener chain above. rows_processed counts
+    #    tickers_processed, not contracts_loaded, to stay consistent with
+    #    every other step's entity-count convention (sectors ranked,
+    #    shortlisted candidates, a flat 1 for macro) rather than raw DB
+    #    rows written.
+    try:
+        options_result = options_ingestion.refresh(universe=_OPTIONS_UNIVERSE, max_days_out=30)
+        rows_processed += options_result["tickers_processed"]
+        logger.info(
+            "Options: tickers_processed=%d contracts_loaded=%d failed=%d",
+            options_result["tickers_processed"], options_result["contracts_loaded"],
+            len(options_result["failed"]),
+        )
+        if options_result["failed"]:
+            job_status = "partial"
+            errors.append(f"options_ingestion: {len(options_result['failed'])} tickers failed")
+        elif options_result["tickers_processed"] == 0:
+            job_status = "partial"
+            errors.append("options_ingestion: no tickers processed (empty universe?)")
+    except Exception as exc:
+        job_status = "partial"
+        errors.append(f"options_ingestion: {exc}")
+        logger.exception("options_ingestion.refresh failed: %s", exc)
+
     error_message = "; ".join(errors) if errors else None
 
     duration_ms = int(time.time() * 1000) - start_ms
@@ -109,7 +143,9 @@ def run(as_of_date: str = None) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Weekly sector rotation + macro regime + screener run.")
+    parser = argparse.ArgumentParser(
+        description="Weekly sector rotation + macro regime + screener + options ingestion run."
+    )
     parser.add_argument("--date", default=None, help="As-of date (YYYY-MM-DD, default: today)")
     args = parser.parse_args()
 
