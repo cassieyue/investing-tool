@@ -184,6 +184,46 @@ def test_run_writes_exclusions_json(tmp_db, monkeypatch, tmp_path):
     assert any(entry["ticker"] == "CCC" for entry in data)
 
 
+def test_run_writes_screener_run_row(tmp_db, monkeypatch):
+    monkeypatch.setattr(screener, "_load_profile", lambda name: _TEST_PROFILE)
+    monkeypatch.setattr(screener, "_EXCLUSIONS_DIR", __import__("pathlib").Path(tmp_db).parent / "exclusions")
+
+    _seed_passing_ticker(tmp_db, "AAA", sector_rank=2, rsi=55, rs_vs_sector=1.15,
+                         ma_alignment=True, revenue_growth=0.12)
+
+    screener.run("growth_momentum", AS_OF)
+
+    row = connection.fetchone(
+        "SELECT run_date, profile, shortlist_json, computed_at FROM screener_runs "
+        "WHERE run_date=? AND profile='growth_momentum'",
+        (AS_OF,), db_path=tmp_db,
+    )
+    assert row is not None
+    assert row["computed_at"] is not None
+    import json
+    shortlist = json.loads(row["shortlist_json"])
+    assert [r["ticker"] for r in shortlist] == ["AAA"]
+
+
+def test_run_replaces_prior_screener_run_row_on_rerun(tmp_db, monkeypatch):
+    """(run_date, profile) is UNIQUE — rerunning for the same date/profile
+    must replace the row, not accumulate a second one."""
+    monkeypatch.setattr(screener, "_load_profile", lambda name: _TEST_PROFILE)
+    monkeypatch.setattr(screener, "_EXCLUSIONS_DIR", __import__("pathlib").Path(tmp_db).parent / "exclusions")
+
+    _seed_passing_ticker(tmp_db, "AAA", sector_rank=2, rsi=55, rs_vs_sector=1.15,
+                         ma_alignment=True, revenue_growth=0.12)
+
+    screener.run("growth_momentum", AS_OF)
+    screener.run("growth_momentum", AS_OF)
+
+    count = connection.fetchone(
+        "SELECT COUNT(*) AS n FROM screener_runs WHERE run_date=? AND profile='growth_momentum'",
+        (AS_OF,), db_path=tmp_db,
+    )
+    assert count["n"] == 1
+
+
 def test_run_uses_latest_available_date_not_exact_match(tmp_db, monkeypatch):
     """security_trend/sector_ranks are dated the prior Friday; as_of_date is
     the following Monday — screener must still find the candidate."""
