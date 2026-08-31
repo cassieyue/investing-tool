@@ -175,8 +175,13 @@ def _write_screener_run(as_of_date: str, profile_name: str, shortlist: list[dict
     existing INSERT OR REPLACE upsert pattern)."""
     _validate_as_of_date(as_of_date)
     _validate_profile_name(profile_name)
+    # dev/api-spec.md's computed_at convention is Z-suffixed (e.g.
+    # "2026-06-22T07:08:44Z"), not Python's default "+00:00" offset —
+    # match it so a future MCP get_screener_output handler doesn't need
+    # to normalize two different UTC timestamp formats.
+    computed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     connection.execute(
         """INSERT OR REPLACE INTO screener_runs (run_date, profile, shortlist_json, computed_at)
            VALUES (?, ?, ?, ?)""",
-        (as_of_date, profile_name, json.dumps(shortlist), datetime.now(timezone.utc).isoformat()),
+        (as_of_date, profile_name, json.dumps(shortlist), computed_at),
     )
