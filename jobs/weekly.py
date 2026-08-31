@@ -1,0 +1,120 @@
+"""
+Weekly job — runs Monday 7:00 AM local time, before market open.
+1. Sector rotation ranking (signals/sector_rotation.py) — feeds sector_ranks,
+   read by screener's sector_rank_max/sector_rank_score filter and factor
+2. Macro regime scoring (signals/macro_regime.py) — feeds macro_signals
+3. Screener run, growth_momentum profile (screener/screener.py) — ranks
+   candidates from security_trend/sector_ranks/financials, writes the
+   exclusion log
+
+Per ADR-33 (dev/arch-design.md §17.1): fred_ingestion.fetch_latest() is
+intentionally NOT called here — jobs/nightly.py already refreshes fred_data
+every weekday night (ADR-31), so it's guaranteed fresh before this job runs
+Monday morning. tech-spec.md §18's steps 4-6 (AI theses, tracking, digest)
+are not wired here either — ai/thesis.py, tracking/performance.py,
+tracking/thesis_integrity.py, and reports/digest.py don't exist yet; this
+job will need a follow-up edit once they're built, the same incremental-
+wiring pattern jobs/nightly.py has already gone through across every phase
+this project has shipped.
+
+Logs all activity to job_log table (job_name='weekly').
+"""
+import argparse
+import logging
+import sys
+import time
+from datetime import date
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
+    datefmt="%H:%M:%S",
+)
+logger = logging.getLogger("weekly")
+
+from db import connection
+from signals import sector_rotation, macro_regime
+from screener import screener
+
+_SCREENER_PROFILE = "growth_momentum"
+
+
+def run(as_of_date: str = None) -> None:
+    today = as_of_date or date.today().isoformat()
+
+    start_ms = int(time.time() * 1000)
+    job_status = "success"
+    rows_processed = 0
+    errors = []
+
+    # 1. Sector rotation ranking — must run before the screener reads
+    #    sector_ranks (ADR-34's latest-available-date join tolerates a
+    #    stale sector_ranks row too, but a fresh one is the whole point
+    #    of running this weekly). An empty result (insufficient SPY/sector
+    #    history — signals/sector_rotation.py's own degrade path) is not an
+    #    exception, but it means sector_ranks didn't actually get refreshed,
+    #    so it's treated as partial too, not silent success.
+    try:
+        sector_result = sector_rotation.compute(today)
+        rows_processed += len(sector_result)
+        if not sector_result:
+            job_status = "partial"
+            errors.append("sector_rotation: no sectors ranked (insufficient data?)")
+            logger.warning("Sector rotation: no sectors ranked for %s", today)
+        else:
+            logger.info("Sector rotation: ranked %d sectors", len(sector_result))
+    except Exception as exc:
+        job_status = "partial"
+        errors.append(f"sector_rotation: {exc}")
+        logger.exception("sector_rotation.compute failed: %s", exc)
+
+    # 2. Macro regime scoring — independent of sector rotation and the
+    #    screener; a failure here shouldn't block either.
+    try:
+        macro_result = macro_regime.compute(today)
+        rows_processed += 1
+        logger.info(
+            "Macro regime: score=%s/%s -> %s",
+            macro_result["regime_score"], macro_result["factors_used"], macro_result["regime"],
+        )
+    except Exception as exc:
+        job_status = "partial"
+        errors.append(f"macro_regime: {exc}")
+        logger.exception("macro_regime.compute failed: %s", exc)
+
+    # 3. Screener — growth_momentum profile, default (sp500) universe
+    try:
+        shortlist = screener.run(_SCREENER_PROFILE, today)
+        rows_processed += len(shortlist)
+        logger.info(
+            "Screener (%s): shortlisted %d candidates", _SCREENER_PROFILE, len(shortlist),
+        )
+    except Exception as exc:
+        job_status = "partial"
+        errors.append(f"screener: {exc}")
+        logger.exception("screener.run failed: %s", exc)
+
+    error_message = "; ".join(errors) if errors else None
+
+    duration_ms = int(time.time() * 1000) - start_ms
+    connection.execute(
+        """INSERT INTO job_log (job_name, run_date, status, rows_processed, duration_ms, error_message)
+           VALUES (?,?,?,?,?,?)""",
+        ("weekly", today, job_status, rows_processed, duration_ms, error_message),
+    )
+    logger.info(
+        "Weekly job complete: status=%s rows=%d duration=%.1fs",
+        job_status, rows_processed, duration_ms / 1000,
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Weekly sector rotation + macro regime + screener run.")
+    parser.add_argument("--date", default=None, help="As-of date (YYYY-MM-DD, default: today)")
+    args = parser.parse_args()
+
+    try:
+        run(as_of_date=args.date)
+    except KeyboardInterrupt:
+        logger.info("Interrupted.")
+        sys.exit(1)
