@@ -45,61 +45,67 @@ def run(as_of_date: str = None) -> None:
     start_ms = int(time.time() * 1000)
     job_status = "success"
     rows_processed = 0
-    error_message = None
+    errors = []
 
+    # 1. Sector rotation ranking — must run before the screener reads
+    #    sector_ranks (ADR-34's latest-available-date join tolerates a
+    #    stale sector_ranks row too, but a fresh one is the whole point
+    #    of running this weekly). An empty result (insufficient SPY/sector
+    #    history — signals/sector_rotation.py's own degrade path) is not an
+    #    exception, but it means sector_ranks didn't actually get refreshed,
+    #    so it's treated as partial too, not silent success.
     try:
-        # 1. Sector rotation ranking — must run before the screener reads
-        #    sector_ranks (ADR-34's latest-available-date join tolerates a
-        #    stale sector_ranks row too, but a fresh one is the whole point
-        #    of running this weekly).
-        try:
-            sector_result = sector_rotation.compute(today)
-            rows_processed += len(sector_result)
+        sector_result = sector_rotation.compute(today)
+        rows_processed += len(sector_result)
+        if not sector_result:
+            job_status = "partial"
+            errors.append("sector_rotation: no sectors ranked (insufficient data?)")
+            logger.warning("Sector rotation: no sectors ranked for %s", today)
+        else:
             logger.info("Sector rotation: ranked %d sectors", len(sector_result))
-        except Exception as exc:
-            job_status = "partial"
-            logger.exception("sector_rotation.compute failed: %s", exc)
-
-        # 2. Macro regime scoring — independent of sector rotation and the
-        #    screener; a failure here shouldn't block either.
-        try:
-            macro_result = macro_regime.compute(today)
-            rows_processed += 1
-            logger.info(
-                "Macro regime: score=%s/%s -> %s",
-                macro_result["regime_score"], macro_result["factors_used"], macro_result["regime"],
-            )
-        except Exception as exc:
-            job_status = "partial"
-            logger.exception("macro_regime.compute failed: %s", exc)
-
-        # 3. Screener — growth_momentum profile, default (sp500) universe
-        try:
-            shortlist = screener.run(_SCREENER_PROFILE, today)
-            rows_processed += len(shortlist)
-            logger.info(
-                "Screener (%s): shortlisted %d candidates", _SCREENER_PROFILE, len(shortlist),
-            )
-        except Exception as exc:
-            job_status = "partial"
-            logger.exception("screener.run failed: %s", exc)
-
     except Exception as exc:
-        job_status = "failure"
-        error_message = str(exc)
-        logger.exception("Weekly job failed: %s", exc)
+        job_status = "partial"
+        errors.append(f"sector_rotation: {exc}")
+        logger.exception("sector_rotation.compute failed: %s", exc)
 
-    finally:
-        duration_ms = int(time.time() * 1000) - start_ms
-        connection.execute(
-            """INSERT INTO job_log (job_name, run_date, status, rows_processed, duration_ms, error_message)
-               VALUES (?,?,?,?,?,?)""",
-            ("weekly", today, job_status, rows_processed, duration_ms, error_message),
-        )
+    # 2. Macro regime scoring — independent of sector rotation and the
+    #    screener; a failure here shouldn't block either.
+    try:
+        macro_result = macro_regime.compute(today)
+        rows_processed += 1
         logger.info(
-            "Weekly job complete: status=%s rows=%d duration=%.1fs",
-            job_status, rows_processed, duration_ms / 1000,
+            "Macro regime: score=%s/%s -> %s",
+            macro_result["regime_score"], macro_result["factors_used"], macro_result["regime"],
         )
+    except Exception as exc:
+        job_status = "partial"
+        errors.append(f"macro_regime: {exc}")
+        logger.exception("macro_regime.compute failed: %s", exc)
+
+    # 3. Screener — growth_momentum profile, default (sp500) universe
+    try:
+        shortlist = screener.run(_SCREENER_PROFILE, today)
+        rows_processed += len(shortlist)
+        logger.info(
+            "Screener (%s): shortlisted %d candidates", _SCREENER_PROFILE, len(shortlist),
+        )
+    except Exception as exc:
+        job_status = "partial"
+        errors.append(f"screener: {exc}")
+        logger.exception("screener.run failed: %s", exc)
+
+    error_message = "; ".join(errors) if errors else None
+
+    duration_ms = int(time.time() * 1000) - start_ms
+    connection.execute(
+        """INSERT INTO job_log (job_name, run_date, status, rows_processed, duration_ms, error_message)
+           VALUES (?,?,?,?,?,?)""",
+        ("weekly", today, job_status, rows_processed, duration_ms, error_message),
+    )
+    logger.info(
+        "Weekly job complete: status=%s rows=%d duration=%.1fs",
+        job_status, rows_processed, duration_ms / 1000,
+    )
 
 
 if __name__ == "__main__":
