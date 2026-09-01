@@ -1,46 +1,36 @@
 """
-Top-level entry point for a full portfolio recommendation: given capital,
-risk tolerance, and time horizon, computes the risky/risk-free split
-(allocation_rules.py) and the optimal risky portfolio (optimizer.py), then
-turns the resulting weights into per-security dollar amounts.
-Read-only / compute-only — to actually commit this recommendation as open
+Top-level entry point for a full portfolio recommendation: given a saved
+investor profile and one of its saved goals, computes the risky/risk-free
+split (allocation_rules.py, driven by the profile's effective_risk_score
+and the goal's derived horizon), the optimal risky portfolio (optimizer.py),
+the required-risk reconciliation (goal_funding.py), and turns the
+resulting weights into per-security dollar amounts.
+
+Read-only / compute-only -- to actually commit this recommendation as open
 positions, pass the returned weights and risky_capital to
 position_sizing.build_allocation() explicitly, a separate, deliberate step.
-This module never writes to portfolio_positions.
+This module never writes to portfolio_positions (it does write a
+goal_funding_checks row via goal_funding.check_goal_funding(), which is a
+read-derived audit record, not a position).
 
-capital/risk_tolerance/horizon_years are all optional — if any is omitted,
-it's filled in from a saved investor_profile.py profile (default name
-"default"). Save one first via investor_profile.save_profile(...) so you
-don't have to re-answer the same questions every time.
-
-Caution for callers doing that hand-off — two pre-existing quirks in
-position_sizing.py (not touched here) that are easy to trip over:
-  (a) build_allocation() does INSERT OR REPLACE keyed on
-      (allocation_name, ticker) — re-running it for the same allocation_name
-      silently resets any previously closed/stopped_out position for that
-      ticker back to 'open' and nulls its closed_date/closed_price, with no
-      way to recover the history. Use a fresh allocation_name per rebalance,
-      or check existing position status first.
-  (b) check_positions() excludes any ticker missing a price on as_of_date
-      from its total_value calculation, which inflates the computed
-      current_weight of the remaining positions.
+Both profile_name and goal_name must refer to already-saved records
+(investor_profile.save_profile_version() / investor_goals.save_goal_version())
+-- call those first via a Claude Code session.
 """
 from datetime import date
 
 import config
-from portfolio import allocation_rules, investor_profile, optimizer
+from portfolio import allocation_rules, goal_funding, investor_goals, investor_profile, optimizer
 
 _DEFAULT_CANDIDATES = list(config.SECTOR_ETFS.values())  # 11 sector ETFs
 
 
 def recommend_portfolio(
-    capital: float = None,
-    risk_tolerance: str = None,
-    horizon_years: int = None,
+    profile_name: str = "default",
+    goal_name: str = None,
     candidate_tickers: list[str] = None,
     as_of_date: str = None,
     max_weight: float = 1.0,
-    profile_name: str = "default",
 ) -> dict:
     """
     Returns:
@@ -49,35 +39,38 @@ def recommend_portfolio(
         risky_capital, risk_free_capital,
         risky_portfolio: {weights, expected_return, volatility, sharpe, risk_free_rate_used} | None,
         positions: [{ticker, weight, dollar_amount}, ...],
+        funding_check: {implied_required_return, supported_return, is_underfunded, warning},
     }
     risky_portfolio is None if the optimizer couldn't find a valid solution
-    — in that case positions is [] and the full capital amount is reported
+    -- in that case positions is [] and the full capital amount is reported
     as risk_free_capital.
 
-    capital/risk_tolerance/horizon_years default to None; any that are None
-    are filled in from investor_profile.get_profile(profile_name). Raises
-    ValueError if any are still missing after that (no saved profile and
-    not all three were passed explicitly).
+    Raises ValueError if goal_name is omitted, if no profile is saved under
+    profile_name, or if no goal is saved under (profile_name, goal_name).
     """
-    if capital is None or risk_tolerance is None or horizon_years is None:
-        profile = investor_profile.get_profile(profile_name)
-        if profile is None:
-            raise ValueError(
-                f"No saved investor profile named {profile_name!r}, and "
-                "capital/risk_tolerance/horizon_years were not all provided — "
-                "call investor_profile.save_profile() first, or pass all three explicitly."
-            )
-        if capital is None:
-            capital = profile["capital"]
-        if risk_tolerance is None:
-            risk_tolerance = profile["risk_tolerance"]
-        if horizon_years is None:
-            horizon_years = profile["horizon_years"]
+    if goal_name is None:
+        raise ValueError("goal_name is required -- recommend_portfolio() is per-goal in Investor Profile v2")
+
+    profile = investor_profile.get_latest_profile_version(profile_name)
+    if profile is None:
+        raise ValueError(
+            f"No saved profile named {profile_name!r} -- call "
+            f"investor_profile.save_profile_version() first."
+        )
+
+    goal = investor_goals.get_latest_goal(profile_name, goal_name)
+    if goal is None:
+        raise ValueError(
+            f"No saved goal named {goal_name!r} under profile {profile_name!r} -- call "
+            f"investor_goals.save_goal_version() first."
+        )
 
     as_of = as_of_date or date.today().isoformat()
     candidates = candidate_tickers or _DEFAULT_CANDIDATES
+    horizon = investor_goals.horizon_years(goal["target_date"], as_of)
 
-    risky_fraction = allocation_rules.recommend_split(risk_tolerance, horizon_years)
+    risky_fraction = allocation_rules.recommend_split(profile["effective_risk_score"], horizon)
+    capital = goal["capital_allocated"]
     risky_capital = round(capital * risky_fraction, 2)
     risk_free_capital = round(capital - risky_capital, 2)
 
@@ -98,6 +91,9 @@ def recommend_portfolio(
         risk_free_capital = capital
         risky_fraction = 0.0
 
+    supported_return = risky_portfolio["expected_return"] if risky_portfolio else None
+    funding_check = goal_funding.check_goal_funding(profile, goal, supported_return, as_of)
+
     return {
         "risky_fraction": risky_fraction,
         "risk_free_fraction": round(1 - risky_fraction, 2),
@@ -105,4 +101,5 @@ def recommend_portfolio(
         "risk_free_capital": risk_free_capital,
         "risky_portfolio": risky_portfolio,
         "positions": positions,
+        "funding_check": funding_check,
     }

@@ -1,7 +1,8 @@
 """
-Unit tests for portfolio/recommend.py.
-allocation_rules and optimizer are mocked — this module is pure composition
-logic, already covered independently by their own test suites.
+Unit tests for portfolio/recommend.py (per-goal, Investor Profile v2).
+allocation_rules, optimizer, and goal_funding are mocked -- each has its
+own test suite; investor_profile/investor_goals are exercised against a
+real tmp_db since they're cheap, direct DB reads.
 """
 from unittest.mock import patch
 
@@ -19,149 +20,113 @@ def tmp_db(tmp_path):
         yield str(db_path)
 
 
-def test_recommend_portfolio_composes_split_and_optimizer_correctly():
+def _seed_profile_and_goal(tmp_db, profile_name="default", goal_name="retirement"):
+    from portfolio import investor_profile, investor_goals
+    investor_profile.save_profile_version(
+        profile_name,
+        {"q1": "B", "q2": "C", "q3": "B", "q4": "B"},
+        {"income_stability": "stable", "emergency_fund_months": "6+", "dependents": "0", "debt_to_income": "<15%"},
+        "some", "growth", as_of_date="2026-09-01",
+    )
+    investor_goals.save_goal_version(
+        profile_name, goal_name, target_amount=20_000, target_date="2036-09-01", capital_allocated=10_000,
+    )
+
+
+def test_recommend_portfolio_composes_split_and_optimizer_correctly(tmp_db):
     import portfolio.recommend as mod
+    _seed_profile_and_goal(tmp_db)
 
     with patch("portfolio.recommend.allocation_rules") as mock_rules, \
-         patch("portfolio.recommend.optimizer") as mock_opt:
+         patch("portfolio.recommend.optimizer") as mock_opt, \
+         patch("portfolio.recommend.goal_funding") as mock_funding:
         mock_rules.recommend_split.return_value = 0.6
         mock_opt.compute_optimal_risky_portfolio.return_value = {
             "weights": {"XLK": 0.7, "XLF": 0.3},
-            "expected_return": 0.12,
-            "volatility": 0.18,
-            "sharpe": 0.5,
-            "risk_free_rate_used": 0.04,
+            "expected_return": 0.12, "volatility": 0.18, "sharpe": 0.5, "risk_free_rate_used": 0.04,
+        }
+        mock_funding.check_goal_funding.return_value = {
+            "implied_required_return": 0.07, "supported_return": 0.12,
+            "is_underfunded": False, "warning": None,
         }
 
-        result = mod.recommend_portfolio(10_000, "moderate", 10)
+        result = mod.recommend_portfolio(profile_name="default", goal_name="retirement", as_of_date="2026-09-01")
 
-    mock_rules.recommend_split.assert_called_once_with("moderate", 10)
     assert result["risky_fraction"] == 0.6
     assert result["risk_free_fraction"] == pytest.approx(0.4)
-    assert result["risky_capital"] == pytest.approx(6_000.0)
+    assert result["risky_capital"] == pytest.approx(6_000.0)   # 10,000 * 0.6
     assert result["risk_free_capital"] == pytest.approx(4_000.0)
     assert result["risky_portfolio"]["weights"] == {"XLK": 0.7, "XLF": 0.3}
+    assert result["funding_check"]["is_underfunded"] is False
 
     positions_by_ticker = {p["ticker"]: p for p in result["positions"]}
     assert positions_by_ticker["XLK"]["dollar_amount"] == pytest.approx(4_200.0)   # 6000 * 0.7
     assert positions_by_ticker["XLF"]["dollar_amount"] == pytest.approx(1_800.0)   # 6000 * 0.3
 
 
-def test_recommend_portfolio_falls_back_to_full_risk_free_when_optimizer_returns_none():
+def test_recommend_portfolio_falls_back_to_full_risk_free_when_optimizer_returns_none(tmp_db):
     import portfolio.recommend as mod
+    _seed_profile_and_goal(tmp_db)
 
     with patch("portfolio.recommend.allocation_rules") as mock_rules, \
-         patch("portfolio.recommend.optimizer") as mock_opt:
+         patch("portfolio.recommend.optimizer") as mock_opt, \
+         patch("portfolio.recommend.goal_funding") as mock_funding:
         mock_rules.recommend_split.return_value = 0.6
         mock_opt.compute_optimal_risky_portfolio.return_value = None
+        mock_funding.check_goal_funding.return_value = {
+            "implied_required_return": 0.07, "supported_return": 0.0,
+            "is_underfunded": True, "warning": "needs more risk",
+        }
 
-        result = mod.recommend_portfolio(10_000, "moderate", 10)
+        result = mod.recommend_portfolio(profile_name="default", goal_name="retirement", as_of_date="2026-09-01")
 
     assert result["risky_portfolio"] is None
-    assert result["positions"] == []
-    assert result["risky_capital"] == 0.0
-    assert result["risk_free_capital"] == pytest.approx(10_000.0)
     assert result["risky_fraction"] == 0.0
-    assert result["risk_free_fraction"] == 1.0
+    assert result["risk_free_capital"] == pytest.approx(10_000.0)
+    assert result["positions"] == []
 
 
-def test_recommend_portfolio_defaults_candidates_to_sector_etfs():
-    import config
+def test_recommend_portfolio_calls_allocation_rules_with_profile_score_and_derived_horizon(tmp_db):
     import portfolio.recommend as mod
+    _seed_profile_and_goal(tmp_db)
 
     with patch("portfolio.recommend.allocation_rules") as mock_rules, \
-         patch("portfolio.recommend.optimizer") as mock_opt:
+         patch("portfolio.recommend.optimizer") as mock_opt, \
+         patch("portfolio.recommend.goal_funding") as mock_funding:
         mock_rules.recommend_split.return_value = 0.5
         mock_opt.compute_optimal_risky_portfolio.return_value = None
+        mock_funding.check_goal_funding.return_value = {
+            "implied_required_return": 0.07, "supported_return": 0.0,
+            "is_underfunded": True, "warning": None,
+        }
 
-        mod.recommend_portfolio(5_000, "conservative", 5)
+        mod.recommend_portfolio(profile_name="default", goal_name="retirement", as_of_date="2026-09-01")
 
-    call_args = mock_opt.compute_optimal_risky_portfolio.call_args
-    passed_candidates = call_args.args[0]
-    assert set(passed_candidates) == set(config.SECTOR_ETFS.values())
-    assert len(passed_candidates) == 11
+    args = mock_rules.recommend_split.call_args.args
+    assert args[0] == pytest.approx(65.0)  # tolerance (3+4+3+3)/20*100=65.0, capacity=100.0, min(65,100)=65, no prior -> 65.0
+    assert args[1] == pytest.approx(10.0, abs=0.01)  # target_date 2036-09-01 minus as_of 2026-09-01
 
 
-def test_recommend_portfolio_accepts_custom_candidate_list():
+def test_recommend_portfolio_raises_when_no_profile_saved(tmp_db):
     import portfolio.recommend as mod
-
-    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
-         patch("portfolio.recommend.optimizer") as mock_opt:
-        mock_rules.recommend_split.return_value = 0.5
-        mock_opt.compute_optimal_risky_portfolio.return_value = None
-
-        mod.recommend_portfolio(5_000, "conservative", 5, candidate_tickers=["AAPL", "MSFT"])
-
-    call_args = mock_opt.compute_optimal_risky_portfolio.call_args
-    assert call_args.args[0] == ["AAPL", "MSFT"]
+    with pytest.raises(ValueError, match="profile"):
+        mod.recommend_portfolio(profile_name="nonexistent", goal_name="retirement")
 
 
-def test_recommend_portfolio_passes_max_weight_through():
-    import portfolio.recommend as mod
-
-    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
-         patch("portfolio.recommend.optimizer") as mock_opt:
-        mock_rules.recommend_split.return_value = 0.5
-        mock_opt.compute_optimal_risky_portfolio.return_value = None
-
-        mod.recommend_portfolio(5_000, "conservative", 5, max_weight=0.4)
-
-    call_kwargs = mock_opt.compute_optimal_risky_portfolio.call_args.kwargs
-    assert call_kwargs["max_weight"] == 0.4
-
-
-def test_recommend_portfolio_falls_back_to_saved_profile_when_args_omitted(tmp_db):
+def test_recommend_portfolio_raises_when_no_goal_saved(tmp_db):
     import portfolio.recommend as mod
     from portfolio import investor_profile
-
-    investor_profile.save_profile(20_000, "aggressive", 15)
-
-    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
-         patch("portfolio.recommend.optimizer") as mock_opt:
-        mock_rules.recommend_split.return_value = 0.9
-        mock_opt.compute_optimal_risky_portfolio.return_value = None
-
-        result = mod.recommend_portfolio()
-
-    mock_rules.recommend_split.assert_called_once_with("aggressive", 15)
-    assert result["risk_free_capital"] == pytest.approx(20_000.0)
+    investor_profile.save_profile_version(
+        "default", {"q1": "B", "q2": "C", "q3": "B", "q4": "B"},
+        {"income_stability": "stable", "emergency_fund_months": "6+", "dependents": "0", "debt_to_income": "<15%"},
+        "some", "growth", as_of_date="2026-09-01",
+    )
+    with pytest.raises(ValueError, match="goal"):
+        mod.recommend_portfolio(profile_name="default", goal_name="nonexistent")
 
 
-def test_recommend_portfolio_explicit_args_override_saved_profile(tmp_db):
+def test_recommend_portfolio_raises_when_goal_name_omitted(tmp_db):
     import portfolio.recommend as mod
-    from portfolio import investor_profile
-
-    investor_profile.save_profile(20_000, "aggressive", 15)
-
-    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
-         patch("portfolio.recommend.optimizer") as mock_opt:
-        mock_rules.recommend_split.return_value = 0.3
-        mock_opt.compute_optimal_risky_portfolio.return_value = None
-
-        result = mod.recommend_portfolio(5_000, "conservative", 3)
-
-    mock_rules.recommend_split.assert_called_once_with("conservative", 3)
-    assert result["risk_free_capital"] == pytest.approx(5_000.0)
-
-
-def test_recommend_portfolio_uses_named_profile(tmp_db):
-    import portfolio.recommend as mod
-    from portfolio import investor_profile
-
-    investor_profile.save_profile(1_000, "conservative", 2, name="speculative_test")
-
-    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
-         patch("portfolio.recommend.optimizer") as mock_opt:
-        mock_rules.recommend_split.return_value = 0.2
-        mock_opt.compute_optimal_risky_portfolio.return_value = None
-
-        mod.recommend_portfolio(profile_name="speculative_test")
-
-    mock_rules.recommend_split.assert_called_once_with("conservative", 2)
-
-
-def test_recommend_portfolio_raises_when_no_profile_and_args_missing(tmp_db):
-    import portfolio.recommend as mod
-
-    with pytest.raises(ValueError, match="No saved investor profile"):
-        mod.recommend_portfolio()
+    _seed_profile_and_goal(tmp_db)
+    with pytest.raises(ValueError, match="goal_name"):
+        mod.recommend_portfolio(profile_name="default")

@@ -59,6 +59,7 @@ def _seed_prices(tmp_db, ticker: str, prices: list[float], end: str) -> None:
 
 def test_recommend_portfolio_end_to_end_unmocked(tmp_db):
     import portfolio.recommend as mod
+    from portfolio import investor_goals, investor_profile
 
     as_of = "2026-08-26"
     rng = np.random.default_rng(7)
@@ -77,8 +78,18 @@ def test_recommend_portfolio_end_to_end_unmocked(tmp_db):
         db_path=tmp_db,
     )
 
+    investor_profile.save_profile_version(
+        "default",
+        {"q1": "B", "q2": "C", "q3": "B", "q4": "B"},
+        {"income_stability": "stable", "emergency_fund_months": "6+", "dependents": "0", "debt_to_income": "<15%"},
+        "some", "growth", as_of_date=as_of,
+    )
+    investor_goals.save_goal_version(
+        "default", "retirement", target_amount=20_000, target_date="2036-08-26", capital_allocated=10_000,
+    )
+
     result = mod.recommend_portfolio(
-        10_000, "moderate", 10, candidate_tickers=tickers, as_of_date=as_of,
+        profile_name="default", goal_name="retirement", candidate_tickers=tickers, as_of_date=as_of,
     )
 
     assert result["risky_portfolio"] is not None
