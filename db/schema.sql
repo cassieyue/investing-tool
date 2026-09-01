@@ -302,7 +302,7 @@ CREATE TABLE IF NOT EXISTS goal_funding_checks (
     profile_version_id       INTEGER NOT NULL REFERENCES investor_profile_versions(id),
     goal_version_id          INTEGER NOT NULL REFERENCES investor_goal_versions(id),
     as_of_date               TEXT NOT NULL,
-    implied_required_return  REAL NOT NULL,
+    implied_required_return  REAL,
     supported_return         REAL,
     is_underfunded           INTEGER NOT NULL,     -- 0/1
     warning                  TEXT,
