@@ -1860,6 +1860,13 @@ _ASSUMED_ANNUAL_GROWTH = 0.07
 
 
 def run() -> None:
+    # Ensure the v2 tables exist before inserting into them. Task 1 only
+    # updated db/schema.sql -- nothing applies that file to an already-
+    # existing live database automatically (only setup.py's one-time run
+    # and test fixtures call init_schema()). This call is idempotent and
+    # safe to re-run (CREATE TABLE IF NOT EXISTS + column migrations).
+    connection.init_schema()
+
     rows = connection.fetchall(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='investor_profile'"
     )

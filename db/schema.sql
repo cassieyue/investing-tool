@@ -271,12 +271,42 @@ CREATE TABLE IF NOT EXISTS portfolio_positions (
     UNIQUE (allocation_name, ticker)
 );
 
-CREATE TABLE IF NOT EXISTS investor_profile (
-    name              TEXT PRIMARY KEY,   -- 'default' for a single-user setup; named profiles supported for free
-    capital           REAL NOT NULL,
-    risk_tolerance    TEXT NOT NULL,       -- conservative / moderate / aggressive
-    horizon_years     INTEGER NOT NULL,
-    updated_at        TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS investor_profile_versions (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                 TEXT NOT NULL,
+    tolerance_score      REAL NOT NULL,
+    capacity_score       REAL NOT NULL,
+    effective_risk_score REAL NOT NULL,
+    bound_by             TEXT NOT NULL,          -- 'tolerance' or 'capacity'
+    experience_level     TEXT,                    -- informational only, not scored
+    answers_json         TEXT NOT NULL,           -- raw Q->A capture, all questions incl. investment_objective
+    market_context       REAL,                    -- trailing 13-week SPY return (decimal fraction) at scoring time
+    created_at           TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS investor_goal_versions (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_name       TEXT NOT NULL,
+    goal_name          TEXT NOT NULL,
+    target_amount      REAL NOT NULL,
+    target_date        TEXT NOT NULL,             -- ISO date; horizon_years is always derived, never stored
+    capital_allocated  REAL NOT NULL,
+    status             TEXT NOT NULL DEFAULT 'active',  -- active / achieved / abandoned
+    created_at         TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS goal_funding_checks (
+    id                       INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_name             TEXT NOT NULL,
+    goal_name                TEXT NOT NULL,
+    profile_version_id       INTEGER NOT NULL REFERENCES investor_profile_versions(id),
+    goal_version_id          INTEGER NOT NULL REFERENCES investor_goal_versions(id),
+    as_of_date               TEXT NOT NULL,
+    implied_required_return  REAL NOT NULL,
+    supported_return         REAL,
+    is_underfunded           INTEGER NOT NULL,     -- 0/1
+    warning                  TEXT,
+    created_at               TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS alerts (
@@ -340,3 +370,12 @@ CREATE INDEX IF NOT EXISTS idx_screener_runs_date
 
 CREATE INDEX IF NOT EXISTS idx_news_headlines_unclassified
     ON news_headlines(published_at) WHERE sentiment IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_investor_profile_versions_name_date
+    ON investor_profile_versions(name, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_investor_goal_versions_name_date
+    ON investor_goal_versions(profile_name, goal_name, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_goal_funding_checks_name_date
+    ON goal_funding_checks(profile_name, goal_name, created_at DESC);
