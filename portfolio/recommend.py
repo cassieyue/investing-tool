@@ -86,17 +86,24 @@ def recommend_portfolio(
                 "weight": weight,
                 "dollar_amount": round(risky_capital * weight, 2),
             })
+        # Blended by the actual split -- the two-fund separation theorem means
+        # risky_portfolio["expected_return"] is the 100%-risky return, not what
+        # this goal actually earns once the risk-free sleeve is mixed in.
+        supported_return = (
+            risky_fraction * risky_portfolio["expected_return"]
+            + (1 - risky_fraction) * risky_portfolio["risk_free_rate_used"]
+        )
     else:
         risky_capital = 0.0
         risk_free_capital = capital
         risky_fraction = 0.0
+        supported_return = None
 
-    supported_return = risky_portfolio["expected_return"] if risky_portfolio else None
     funding_check = goal_funding.check_goal_funding(profile, goal, supported_return, as_of)
 
     return {
         "risky_fraction": risky_fraction,
-        "risk_free_fraction": round(1 - risky_fraction, 2),
+        "risk_free_fraction": round(1 - risky_fraction, 4),
         "risky_capital": risky_capital,
         "risk_free_capital": risk_free_capital,
         "risky_portfolio": risky_portfolio,

@@ -29,6 +29,12 @@ def check_goal_funding(
     "is_underfunded": bool, "warning": str | None} and persists a row to
     goal_funding_checks.
     """
+    if profile_version["name"] != goal_version["profile_name"]:
+        raise ValueError(
+            f"profile_version name {profile_version['name']!r} does not match "
+            f"goal_version's profile_name {goal_version['profile_name']!r}"
+        )
+
     today = as_of_date or date.today().isoformat()
     supported = supported_return if supported_return is not None else 0.0
 

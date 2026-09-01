@@ -7,7 +7,7 @@ via the `name` parameter (ADR-41) — e.g. "cassia-default", "parents-jean" —
 with no access-control layer, since there is only ever one operator.
 """
 import json
-from datetime import date
+from datetime import date, datetime
 
 from db import connection
 from portfolio import risk_questionnaire
@@ -37,6 +37,11 @@ def save_profile_version(
             f"Invalid investment_objective {investment_objective!r} — must be one of "
             f"{risk_questionnaire.INVESTMENT_OBJECTIVES}"
         )
+    if as_of_date is not None:
+        try:
+            datetime.strptime(as_of_date, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError(f"as_of_date must be an ISO date (YYYY-MM-DD), got {as_of_date!r}")
 
     tolerance_result = risk_questionnaire.score_tolerance(tolerance_answers)
     capacity_score = risk_questionnaire.score_capacity(capacity_answers)

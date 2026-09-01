@@ -133,6 +133,82 @@ def test_run_flags_goal_approaching_within_24_months(tmp_db):
     assert "house" in row["message"]
 
 
+def test_run_does_not_crash_when_investor_profile_tables_are_not_migrated(tmp_db):
+    """Fix 3: the real production DB doesn't have investor_profile_versions /
+    investor_goal_versions yet (migrate_investor_profile_v2.py hasn't been run
+    against it). health_check.run() must degrade gracefully, not crash --
+    the pre-existing cadence-check alerts must still fire normally."""
+    from jobs import health_check
+
+    connection.execute("DROP TABLE investor_profile_versions", db_path=tmp_db)
+    connection.execute("DROP TABLE investor_goal_versions", db_path=tmp_db)
+
+    stale_date = (date.today() - timedelta(days=10)).isoformat()
+    _log_job(tmp_db, "nightly", stale_date)
+    _log_job(tmp_db, "weekly", date.today().isoformat())
+    _log_job(tmp_db, "monthly", date.today().isoformat())
+
+    flagged = health_check.run()  # must not raise
+
+    assert "nightly" in flagged
+    row = connection.fetchone(
+        "SELECT message FROM alerts WHERE alert_type='pipeline_stale' AND message LIKE 'nightly:%'",
+        db_path=tmp_db,
+    )
+    assert row is not None
+
+
+def _seed_spy_prices(tmp_db, num_days=70, start_price=100.0):
+    """Seeds a securities row for SPY plus num_days of ascending daily
+    prices ending today, so investor_profile._trailing_spy_return()'s real
+    (non-None) arithmetic path is exercised end-to-end."""
+    connection.execute(
+        """INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at)
+           VALUES ('SPY', 'SPDR S&P 500 ETF', 'etf', 1, '2026-01-01', '2026-01-01')""",
+        db_path=tmp_db,
+    )
+    for i in range(num_days):
+        price_date = (date.today() - timedelta(days=num_days - 1 - i)).isoformat()
+        adj_close = start_price + i  # strictly ascending -> a large, easy-to-predict trailing return
+        connection.execute(
+            "INSERT INTO prices (ticker, date, open, high, low, close, adj_close, volume) "
+            "VALUES ('SPY', ?, ?, ?, ?, ?, ?, 1000000)",
+            (price_date, adj_close, adj_close, adj_close, adj_close, adj_close),
+            db_path=tmp_db,
+        )
+
+
+def test_run_flags_market_shock_review_suggested_against_real_spy_price_history(tmp_db):
+    """Fix 7: exercises the market-shock alert end-to-end against real
+    seeded SPY price history, not just the degrade-to-None path."""
+    from portfolio import investor_profile
+    import jobs.health_check as health_check
+
+    _seed_spy_prices(tmp_db)
+
+    profile = investor_profile.save_profile_version(
+        "default", {"q1": "B", "q2": "C", "q3": "B", "q4": "B"},
+        {"income_stability": "stable", "emergency_fund_months": "6+", "dependents": "0", "debt_to_income": "<15%"},
+        "some", "growth", as_of_date=date.today().isoformat(),
+    )
+    # Force the *stored* market_context far away from what
+    # _trailing_spy_return() computes today, so the comparison branch fires.
+    connection.execute(
+        "UPDATE investor_profile_versions SET market_context=0.0 WHERE id=?",
+        (profile["id"],),
+        db_path=tmp_db,
+    )
+
+    flagged = health_check.run()
+
+    assert any("market_shock_review_suggested" in f for f in flagged)
+    row = connection.fetchone(
+        "SELECT * FROM alerts WHERE alert_type='market_shock_review_suggested'", db_path=tmp_db,
+    )
+    assert row is not None
+    assert "default" in row["message"]
+
+
 def test_run_checks_every_managed_account_independently(tmp_db):
     from datetime import date
     from portfolio import investor_profile

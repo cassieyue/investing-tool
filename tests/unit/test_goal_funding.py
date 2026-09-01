@@ -96,6 +96,18 @@ def test_check_goal_funding_handles_zero_capital_allocated_as_fully_underfunded(
     assert "no capital allocated" in result["warning"].lower()
 
 
+def test_check_goal_funding_raises_on_profile_goal_account_mismatch(tmp_db):
+    """Both FKs can be independently valid while still referring to two
+    different accounts -- guard against ever persisting a mixed-account
+    audit row (Fix 4)."""
+    from portfolio import goal_funding
+    mismatched_goal = {**_GOAL_VERSION, "profile_name": "someone-else"}
+    with pytest.raises(ValueError, match="does not match"):
+        goal_funding.check_goal_funding(
+            _PROFILE_VERSION, mismatched_goal, supported_return=0.10, as_of_date="2026-09-01",
+        )
+
+
 def test_check_goal_funding_handles_none_supported_return(tmp_db):
     """optimizer.compute_optimal_risky_portfolio() can return None (no
     valid solution) -- supported_return of None must not crash, and must

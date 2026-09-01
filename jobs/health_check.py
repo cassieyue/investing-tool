@@ -29,7 +29,7 @@ _EXPECTED_CADENCE = {
 }
 
 _PROFILE_REVIEW_MONTHS = 12
-_GOAL_APPROACHING_MONTHS = (12, 24)  # flag if within this window
+_GOAL_APPROACHING_MAX_MONTHS = 24  # flag if within this many months of the target date
 _MARKET_SHOCK_THRESHOLD = 0.15  # absolute swing in trailing-13w SPY return
 
 
@@ -63,7 +63,10 @@ def run() -> list[str]:
         else:
             logger.info("%s: OK (last run %s, %dd ago)", job_name, last_run, days_stale)
 
-    flagged.extend(_check_investor_profiles())
+    try:
+        flagged.extend(_check_investor_profiles())
+    except Exception as exc:
+        logger.warning("Investor profile staleness check failed (tables not migrated yet?): %s", exc)
 
     if not flagged:
         logger.info("health_check: all jobs within expected cadence")
@@ -96,7 +99,7 @@ def _check_investor_profiles() -> list[str]:
         for goal in investor_goals.get_active_goals(name):
             horizon = investor_goals.horizon_years(goal["target_date"], today_iso)
             horizon_months = horizon * 12
-            if 0 <= horizon_months <= _GOAL_APPROACHING_MONTHS[1]:
+            if 0 <= horizon_months <= _GOAL_APPROACHING_MAX_MONTHS:
                 message = f"{name}: goal {goal['goal_name']!r} targets {goal['target_date']} ({horizon_months:.0f} months away)"
                 flagged.append(f"goal_approaching: {message}")
                 _log_alert("goal_approaching", message)

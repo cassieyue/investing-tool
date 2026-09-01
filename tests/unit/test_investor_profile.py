@@ -117,6 +117,19 @@ def test_save_profile_version_supports_multiple_accounts_independently(tmp_db):
     assert jean["tolerance_score"] == pytest.approx(20.0)     # (1+1+1+1)/20*100
 
 
+def test_save_profile_version_raises_on_malformed_as_of_date(tmp_db):
+    """Matches investor_goals.save_goal_version()'s existing target_date
+    validation (Fix 6) -- a malformed as_of_date must never be persisted,
+    since it later crashes jobs/health_check.py's date.fromisoformat() call."""
+    from portfolio import investor_profile
+
+    with pytest.raises(ValueError, match="as_of_date"):
+        investor_profile.save_profile_version(
+            "default", _TOLERANCE_ANSWERS, _CAPACITY_ANSWERS, "some", "growth",
+            as_of_date="not-a-date",
+        )
+
+
 def test_list_profile_names_returns_all_distinct_accounts(tmp_db):
     from portfolio import investor_profile
 
