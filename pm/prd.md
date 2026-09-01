@@ -335,3 +335,192 @@ Not applicable in the traditional sense — no web UI (unchanged non-goal). The 
 - Discovery/definition conversation (2026-08-26): the original scope (single-stock risk/sizing) was expanded, through direct conversation with Cassia, into a full questionnaire-driven recommendation grounded in Modern Portfolio Theory — specifically the two-fund separation theorem (one optimal risky/tangency portfolio, an investor-specific risk-free split) and mean-variance optimization for the risky portfolio's composition.
 - Competitive scan (retained from v1 discovery): Portfolio Visualizer and similar calculators provide comparable statistical risk metrics and even mean-variance optimization as a category, but operate on a manually-input portfolio, disconnected from any systematic signal/data pipeline. This tool's differentiation is that it already owns the price data and (eventually) the signal-generation pipeline that standalone calculators require the user to supply.
 - Note: `pm/roadmap.md`'s "Later" section separately lists "Portfolio tracker for parents' 401k/brokerage accounts" — intentionally **not** folded into this initiative (see Non-Goals). It remains its own, distinct future initiative.
+
+---
+
+# PRD Addendum — Investor Profile v2: Multi-Dimensional Risk Assessment & Goals (2026-08-31)
+
+**Feature Name:** Investor Profile v2 — Tolerance/Capacity Risk Scoring, Multi-Goal Tracking, Versioned History, Staleness Review
+**Author:** Cassia (solo PM/builder, with AI assistance)
+**Status:** Draft
+**Created:** 2026-08-31
+**Last Updated:** 2026-08-31
+**Target Release:** Buildable now — extends the existing `portfolio/` module (Decision Support v1, 2026-08-26 addendum above), no dependency on unbuilt phases (digest, MCP, tracking)
+
+> **Revision note:** v1's investor profile (this same PRD, addendum above) was deliberately minimal — three inputs (capital, a self-picked conservative/moderate/aggressive label, horizon in years), a single mutable row, no goals, no review mechanism. Cassia found this "too basic" after using it and asked for real complexity: a proper multi-question risk assessment, support for multiple goals with independent risk sizing, full history instead of overwrite-in-place, and a way to revisit/update as risk and goals change over time (aging, life events, market conditions). This addendum replaces v1's `investor_profile` table and `allocation_rules.recommend_split()` interface entirely — the one real saved profile in production (`capital=$10,000, moderate, 3yr`) migrates into the new model as part of the change, not left on an old code path. Designed through a structured brainstorming session (2026-08-31) that included two independent domain-expert reviews (investment-advisory suitability practice, and behavioral-finance/survey-methodology) of the proposed risk-assessment design before finalizing it — see Appendix for both reviews' key findings and how they changed this design.
+
+---
+
+## 1. Problem Statement
+
+v1's investor profile conflated three different things into one flat, unreviewed snapshot: a self-reported risk label with no psychometric grounding, a single horizon number standing in for however many actual financial goals Cassia has, and no way to see how any of it changed over time or to know when it was time to reconsider it. This is the same "manual, ad hoc, hard to scale" problem the original project brief targeted, now showing up one layer deeper: even with a working recommendation engine (optimizer + allocation rules), the *inputs* feeding it were too coarse to trust, and nothing prompted a revisit as circumstances change with age, income, market conditions, or new financial goals.
+
+**Who is affected:** Cassia, for her own investing decisions (unchanged scope — parents' accounts remain out of scope, per the v1 addendum's Non-Goals).
+**How often:** Once per initial setup, then whenever risk/goals genuinely change (life events, approaching a goal, or a scheduled annual check-in) — not a one-time setup artifact.
+**Impact if unsolved:** `recommend_portfolio()`'s output is only as trustworthy as its inputs. A self-picked risk label with no capacity check, and a goal with no funding-adequacy check, can silently produce a recommendation that's wrong for the actual person and situation — and nothing would ever prompt a second look.
+
+---
+
+## 2. Goals & Success Metrics
+
+### Goals
+- [ ] Replace the single self-reported risk label with a two-dimensional assessment — psychological risk **tolerance** and financial risk **capacity** — combined via "the more conservative wins," matching standard advisory practice (not invented for this project; see Appendix)
+- [ ] Support multiple named goals per profile (e.g. retirement, house down payment), each with its own target amount, target date, and allocated capital — replacing the single flat `horizon_years`
+- [ ] Retain full version history for the risk score and for each goal — updates create new versions, never overwrite
+- [ ] Detect and surface when a goal's funding is inadequate for the risk the profile actually supports (the "required risk" reconciliation), rather than silently picking a number
+- [ ] Prompt a review — not force one — when a profile is stale by calendar time, a goal is approaching its target date, or the market has moved sharply since the last scoring
+- [ ] Keep this interactive-only, matching the existing Decision Support design philosophy — no automated trading, no automated profile changes
+
+### Non-Goals (explicitly out of scope for this addendum)
+- **Monte Carlo / probabilistic goal-success simulation** — the required-risk reconciliation (Goal 4 above) is deterministic (a single implied-required-return calculation), not a simulated distribution of outcomes. Explicitly deferred as its own follow-on decision (see Open Questions) once this data model (goals with real target amounts/dates) exists and has been used — not because it isn't valuable, but because it introduces its own real design questions (return/volatility sampling model, path count, correlated goals sharing one capital pool) that deserve their own brainstorming round, not a bolt-on here.
+- **Formal regulatory/suitability compliance** — this is a self-directed retail investor's own tool, not a registered advisor's client-management system. The design borrows from professional suitability practice (FINRA Rule 2111 factors, CFP practice standards) because it produces a better instrument, not because compliance is a goal.
+- **Full psychometric validation** — the tolerance survey borrows structure from validated instruments (Grable & Lytton's item style, in particular) but is not itself independently validated, normed, or peer-reviewed. Treated as directionally useful, not clinically precise (this is explicitly why scores are reported in qualitative bands with a deadband, not as a bare precise number — see §7).
+- **Per-goal risk tolerance re-surveying** — tolerance stays a person-level trait shared across all goals (re-asking psychological questions per goal would add noise, not signal, per the behavioral-finance review). Only capacity effectively varies per goal, via the near-term hard ceiling (§7).
+- **Goal-change history UI/diffing** — goals are versioned at the data layer (full history retained), but no tooling is built to visualize or diff that history; it's queryable, not presented.
+
+### Success Metrics
+| Metric | Baseline | Target | Measurement Method |
+|--------|----------|--------|--------------------|
+| Risk dimensions assessed | 1 (self-picked label) | 2, independently scored and combined | `investor_profile_versions.tolerance_score` / `.capacity_score` both populated |
+| Goals supported per profile | 1 (implicit, via `horizon_years`) | Unlimited, independently sized | `investor_goals_versions` rows per `profile_name` |
+| Profile/goal history retained | 0 (overwrite-in-place) | 100% — every change versioned | No `UPDATE`/`DELETE` on `investor_profile_versions` or `investor_goal_versions`, ever — insert-only |
+| Underfunded goals detected | 0 (no mechanism existed) | 100% of active goals checked on every recommendation request | `goal_funding_checks` row exists for every `(profile_version, goal_version)` pair recommended against |
+| Staleness triggers | 0 | 3 independent triggers live (calendar, goal-proximity, market-shock) | `alerts` table rows with the 3 new alert types, written by the extended `health_check.py` |
+
+---
+
+## 3. User Stories
+
+> Single-user context — "user" always refers to Cassia, for her own account only.
+
+### Must Have (P0)
+- **US-001:** As the builder, I want my risk profile built from two independent, honest assessments (what I can psychologically tolerate, what I can financially afford to risk) instead of picking a label for myself, so the recommendation isn't skewed by self-selection bias.
+  - **Acceptance Criteria:**
+    - Given I answer the tolerance survey (4 scored items + informational-only experience/objective questions) and the capacity survey (4 deterministic-band items), when a version is saved, then `tolerance_score`, `capacity_score`, `effective_risk_score`, and `bound_by` (which one capped the result) are all recorded and visible to me — never just a single opaque number
+    - Given my two consistency-check items (Q3/Q4) diverge by more than one category, when the version is scored, then the divergence is flagged in the stored record rather than silently averaged away
+
+- **US-002:** As the builder, I want to track multiple financial goals independently, each with its own target amount, date, and allocated capital, so "retirement" and "a house down payment" don't get flattened into one number.
+  - **Acceptance Criteria:**
+    - Given I add a goal with a name, target amount, target date, and capital allocated, when I request a recommendation for that goal, then `horizon_years` is derived from `target_date` at request time, never manually re-entered or allowed to go stale
+    - Given a goal's target date is under 3 years away, when a recommendation is computed for it, then the risky-asset allocation is capped at ~20-30% regardless of the profile's overall risk score
+
+- **US-003:** As the builder, I want to see whether a goal is actually funded adequately for the risk my profile supports, so I find out about a shortfall from the tool, not from missing the goal later.
+  - **Acceptance Criteria:**
+    - Given a goal's target amount, date, and allocated capital, when a recommendation is requested, then the implied required annual return is computed and compared against what the effective risk score supports, and a clear warning is surfaced (not silently resolved) if the goal is underfunded
+    - Given this check runs, when its result is computed, then a `goal_funding_checks` row is written referencing the exact profile version and goal version it was computed against, plus the market-data date used
+
+- **US-004:** As the builder, I want every profile and goal change retained as history, not overwritten, so I can see how my risk score and goals evolved instead of only ever seeing the current state.
+  - **Acceptance Criteria:**
+    - Given I re-take the risk questionnaire, when it's saved, then a new `investor_profile_versions` row is inserted — the prior version's row is never modified or deleted
+    - Given I edit a goal (amount, date, capital, or status), when it's saved, then a new `investor_goal_versions` row is inserted the same way
+
+- **US-005:** As the builder, I want a new risk score to be dampened against my prior score rather than fully replacing it, so a single re-take taken right after a market crash or rally doesn't fully swing my allocation on documented, temporary state-dependent noise.
+  - **Acceptance Criteria:**
+    - Given a prior version exists for a profile name, when a new version is scored, then `effective_risk_score = 0.6 * raw_effective + 0.4 * prior_effective_risk_score` (first-ever version uses the raw score unmodified)
+    - Given a version is saved, when it's stored, then a market-context snapshot (e.g. SPY trailing-90-day return) is recorded alongside it, so a later review of history can judge whether a given score might have been state-contaminated
+
+### Should Have (P1)
+- **US-006:** As the builder, I want to be prompted to review my profile when it's stale, a goal is approaching, or the market has moved sharply, so revisiting risk/goals isn't something I have to remember to do unprompted.
+  - **Acceptance Criteria:**
+    - Given a profile's latest version is more than 12 months old, when the extended `health_check.py` job runs, then a `profile_review_due` alert is written
+    - Given any active goal's `target_date` is within 12-24 months, when the same check runs, then a `goal_approaching` alert is written
+    - Given SPY's trailing-90-day return has moved more than ±15% since a profile's last `market_context` snapshot, when the same check runs, then a `market_shock_review_suggested` alert is written
+    - Given any of these fire, when they do, then no profile or goal data is changed automatically — these are prompts, never automatic edits (matches existing "no automated trading/sizing" design philosophy)
+
+### Nice to Have (P2)
+- **US-007:** As the builder, I want the risk score reported to me in a qualitative band, not a bare precise number, so I don't over-trust a level of precision a ~10-item survey can't actually support.
+  - **Acceptance Criteria:**
+    - Given an `effective_risk_score`, when it's displayed, then it's shown alongside a qualitative label (e.g. "Moderately Aggressive (63)"), and the value used to drive the allocation curve is rounded to the nearest 5 (a deadband, so single-item noise doesn't move real dollars)
+
+---
+
+## 4. Functional Requirements
+
+| ID | Requirement | Priority | Notes |
+|----|-------------|----------|-------|
+| FR-001 | System shall score risk tolerance (0-100) from 4 frozen-wording survey items (recalled-behavior/forced-choice, Grable-Lytton-style outcome trade-off, short-term-loss comfort, and its consistency-check pair) | P0 | New `portfolio/risk_questionnaire.py`; investing experience and investment objective are captured but NOT included in this score (informational only — folding self-reported experience into a risk score rewards overconfidence, not genuine tolerance) |
+| FR-002 | System shall score risk capacity (0-100) from 4 deterministic threshold-banded factors (income stability, emergency-fund months, dependents, debt-to-income) | P0 | Deterministic bands, not Likert-style self-report — these are objective facts, not attitudes |
+| FR-003 | System shall combine tolerance and capacity via `min()`, record which one bound the result, and smooth the result against the prior version (60% new / 40% prior) before storing `effective_risk_score` | P0 | First-ever version for a profile name uses the raw (unsmoothed) score |
+| FR-004 | System shall persist every profile scoring as a new row in `investor_profile_versions`, never overwriting a prior version | P0 | Replaces v1's single-row `investor_profile` table entirely |
+| FR-005 | System shall support multiple named goals per profile, each independently versioned in `investor_goal_versions` on any edit (amount, date, capital, or status) | P0 | Replaces v1's flat `horizon_years`; `horizon_years` is now always derived from `target_date`, never stored |
+| FR-006 | System shall compute a required-risk reconciliation per goal (implied required return vs. what the effective risk score supports) and persist the result in `goal_funding_checks`, referencing the exact profile version and goal version used | P0 | Deterministic calculation (compound-growth solve), not a simulation — see Non-Goals |
+| FR-007 | System shall replace the 3-bucket `recommend_split()` lookup with a continuous function of the (rounded, deadbanded) effective risk score and the goal's derived horizon, including a hard ceiling (~20-30% max equity) for goals under 3 years | P0 | `portfolio/allocation_rules.py` — piecewise-linear horizon adjustment through the same anchor points the old buckets used (0y/3y/7y/15y+), avoiding cliff effects |
+| FR-008 | System shall extend `jobs/health_check.py` with three staleness checks (12-month calendar, goal-proximity within 12-24 months, market-shock >±15% trailing-90d SPY move) writing to the existing `alerts` table | P1 | New alert types only — reuses the existing table, no schema change to `alerts` |
+| FR-009 | System shall report the effective risk score to the user in a qualitative band alongside the raw number | P2 | Presentation-layer concern in whatever interactively displays it (Claude Code conversation) |
+| FR-010 | System shall migrate the one existing production profile (`default`: capital=$10,000, moderate, 3yr) into the new model as part of this change | P0 | One-time migration, not an ongoing compatibility shim — old `investor_profile` table dropped, not kept alongside |
+
+---
+
+## 5. Non-Functional Requirements
+
+- **Data integrity:** Both `investor_profile_versions` and `investor_goal_versions` are insert-only — no `UPDATE` or `DELETE` statements against either table anywhere in the codebase, enforced by convention (matches this codebase's existing `sector_ranks` date-keyed history pattern) since SQLite has no first-class immutability enforcement to lean on.
+- **Performance:** All scoring/reconciliation computation is local arithmetic over already-fetched data (no new external API calls beyond what `optimizer.py` already does for expected-return estimates) — sub-second, matching every other Decision Support computation.
+- **Compatibility:** No new external dependencies — this is arithmetic, SQL, and string templates, all within what `numpy`/`scipy` (already installed) and the standard library provide.
+- **Reliability:** Consistent with this project's degrade-gracefully discipline — if `capacity_score` or `tolerance_score` can't be computed (missing answers), `save_profile_version()` raises a clear `ValueError` before any write, matching v1's existing validation pattern in `investor_profile.py`.
+
+---
+
+## 6. UX / Design
+
+Unchanged from v1: no web UI. The questionnaire is a Claude Code conversation using **frozen, verbatim question wording** stored in `portfolio/risk_questionnaire.py` — this is a new constraint v1 didn't need, added specifically because the behavioral-finance review found that letting the assistant paraphrase question wording differently across sessions breaks longitudinal comparability (a score from month 1 and month 12 wouldn't be measuring the same thing). `/design` remains skippable; the "design" is the frozen question bank itself, written out verbatim in §10's Appendix.
+
+---
+
+## 7. Technical Considerations
+
+- **Replaces, does not extend, v1's `investor_profile.py`/`allocation_rules.py` interfaces** — `save_profile()`/`get_profile()` and the 3-bucket `recommend_split(risk_tolerance: str, horizon_years: int)` signature are both replaced, not kept alongside. `recommend.recommend_portfolio()` changes to work per-goal (`profile_name` + `goal_name`) rather than taking raw `capital`/`risk_tolerance`/`horizon_years` arguments directly.
+- **Three new tables, one consistent append-only pattern:** `investor_profile_versions`, `investor_goal_versions`, `goal_funding_checks` — the last one is written on three trigger points (new profile version, new goal version, or an explicit on-demand check), not on every `recommend_portfolio()` call, to avoid write-volume noise disconnected from actual decision points.
+- **Allocation curve math is fully specified** (base curve, piecewise-linear horizon adjustment anchored at the old bucket boundaries, near-term hard ceiling, global clamp) — see §10's Appendix for the exact formulas and a worked example against the real production profile.
+- **Question wording is fully specified**, not a placeholder — see Appendix reference. All 4 scored tolerance items, the recalled-behavior/forced-choice fallback, and all 4 capacity bands are written out verbatim in the design transcript and should be copied into `risk_questionnaire.py` as constants, not re-derived or paraphrased during implementation.
+- **Migration is a one-time script/step**, not an ongoing dual-write — the single existing `default` profile row gets converted into an `investor_profile_versions` row (capacity/tolerance sub-scores will need to be back-filled with a reasonable one-time default or re-collected directly, since v1 never asked the underlying sub-questions) plus a default goal row derived from its `horizon_years`.
+
+---
+
+## 8. Dependencies & Risks
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|-----------|--------|------------|
+| A ~10-item from-scratch survey isn't independently validated/normed the way Grable-Lytton or FinaMetrica are | High (structural, not fixable in v1) | Medium | Explicitly treated as directional, not precise — qualitative-band reporting (FR-009), a deadband before the score reaches the allocation curve (FR-007), and smoothing against prior versions (FR-003) all exist specifically to avoid over-trusting single-point precision |
+| Self-reported risk tolerance is documented in the literature to shift with recent market conditions, independent of any real change in the person | High (documented, not a design flaw) | Medium | Smoothing (FR-003) plus stored market-context snapshots (FR-004) mitigate without requiring a full re-architecture; explicitly not "solved," just dampened |
+| Migrating the one real production profile loses information v1 never collected (sub-scores didn't exist) | Certain | Low | One-time migration explicitly re-derives a reasonable default rather than fabricating false precision; Cassia can re-take the full questionnaire immediately after migration to get real sub-scores whenever convenient |
+| Required-risk reconciliation (FR-006) is deterministic, not probabilistic — can understate genuine uncertainty in whether a goal is actually achievable | Medium | Medium | Explicitly flagged as a known limitation and the reason Monte Carlo simulation is called out as a deferred follow-on decision (see Open Questions), not silently accepted as sufficient |
+
+**Dependencies:**
+- [x] `portfolio/risk_metrics.py`, `portfolio/optimizer.py`, `portfolio/allocation_rules.py` — already exist, `allocation_rules.py`'s interface changes but the module isn't new
+- [x] `jobs/health_check.py` — already exists and already has the `_EXPECTED_CADENCE`-style pattern this extends
+- [x] `alerts` table — already exists, no schema change needed, just new `alert_type` values
+- [ ] Schema migration for the three new tables + drop of the old `investor_profile` table — needed before any implementation
+
+---
+
+## 9. Open Questions
+
+| # | Question | Owner | Due Date | Resolution |
+|---|----------|-------|----------|------------|
+| 1 | Should Monte Carlo simulation replace the deterministic required-risk reconciliation (FR-006)? | Cassia | Follow-on, after this ships | **Decided 2026-08-31: deferred as its own follow-on decision.** The goals data model (target_amount/target_date/capital_allocated) this addendum builds is exactly what a future Monte Carlo layer needs, so deferring sequences the work correctly rather than creating rework — but it means the reconciliation stays a single-point estimate, not a probability-of-success figure, until that follow-on is separately scoped. |
+| 2 | Should goal-change history get its own visualization/diffing tooling? | Cassia | Not scheduled | **Proposed 2026-08-31:** no — history is retained at the data layer (queryable) but not surfaced through any dedicated tooling; revisit only if reviewing raw version rows by hand becomes a real friction point. |
+| 3 | Should tolerance be re-surveyed per goal instead of staying person-level? | Cassia | Resolved during brainstorming | **Decided 2026-08-31: no** — per the behavioral-finance review, tolerance is a stable-ish person-level trait; re-surveying per goal would add noise, not signal. Capacity effectively varies per goal already via the near-term hard ceiling (FR-007). |
+
+---
+
+## 10. Appendix
+
+- **Design process (2026-08-31):** this addendum was produced through a structured brainstorming session (superpowers:brainstorming skill, architectural path) that included two independent domain-expert reviews of the proposed risk-assessment design before finalizing it:
+  - **Suitability/professional-practice review** (evaluated against FINRA Rule 2111 factors, CFP Board practice standards, Chhabra's goals-based Wealth Allocation Framework): affirmed the tolerance/capacity split and `min()` combining rule as sound and matching established practice (the core insight behind FinaMetrica's methodology); identified a missing "required risk/need" third leg (→ FR-006), flagged that capacity should be partially goal-specific rather than purely person-level (→ FR-007's near-term hard ceiling), and recommended surfacing both sub-scores rather than silently applying `min()` (→ US-001).
+  - **Behavioral-finance/survey-methodology review** (evaluated against Grable & Lytton's risk-tolerance scale, FinaMetrica's methodology, and documented findings on affective forecasting/hypothetical bias): found the originally-proposed "market fell 20%, what would you do?" hypothetical question is a well-documented unreliable question style (people can't accurately predict their own reaction to a hypothetical loss while calm) — replaced with a recalled-actual-behavior question falling back to a forced-choice trade-off (→ FR-001); flagged that summing ad hoc Likert items into a 0-100 score risks false precision once it drives a continuous allocation curve (→ FR-007's deadband, FR-009's qualitative-band reporting); found self-reported risk tolerance is documented (Yao/Sharpe/Wang 2011, Bucciol & Miniaci 2011) to shift with recent market conditions independent of real psychological change (→ FR-003's smoothing, FR-004's market-context snapshots); and flagged that investing-experience self-report correlates with overconfidence (Barber & Odean), not genuinely higher tolerance, so it shouldn't be scored into the tolerance sum (→ FR-001's informational-only treatment).
+- **Frozen question bank — copy verbatim into `portfolio/risk_questionnaire.py`, do not re-derive or paraphrase (per ADR-37):**
+
+  **Tolerance (4 scored items, normalized average → 0-100):**
+  - **Q1 (recalled behavior, forced-choice fallback):** "Think back to a real market downturn you experienced as an investor — for example the COVID crash in March 2020 or the 2022 decline. What did you actually do with your investments at the time?" A) Sold some or all to limit further loss (1pt) B) Held steady, changed nothing (3pt) C) Invested more while prices were down (5pt) D) I wasn't investing yet → routes to fallback: *"If you had to choose: (A) a smaller, steady return you can count on, or (B) willing to risk down years for a chance at meaningfully higher long-run returns?"* (1/3/5pt)
+  - **Q2 (Grable-Lytton-style outcome-range trade-off):** "Imagine $20,000 to invest for 10 years. Which best/worst-case range would you choose?" A) +$1,000 best / $0 worst (1pt) B) +$4,000 best / -$1,000 worst (2pt) C) +$13,000 best / -$4,000 worst (4pt) D) +$24,000 best / -$12,000 worst (5pt)
+  - **Q3:** "How comfortable are you seeing your portfolio lose value for a year or more, if you believe it will likely recover?" A) Very uncomfortable, I'd move to safety (1pt) B) Somewhat uncomfortable, but I'd stay the course (3pt) C) Comfortable, I understand this is part of long-term investing (5pt)
+  - **Q4 (consistency check — same construct as Q3, reworded, no reference to it):** "If your portfolio were down 15% a year from now, but you had many years until you needed the money, how would you feel about continuing to hold it?" A) Very anxious, likely want out (1pt) B) A bit uneasy, but likely stay in (3pt) C) Fine with it (5pt). *If Q3 and Q4 differ by more than one category, store a divergence flag; don't silently average.*
+  - **Informational only, not scored:** investing experience level (novice / some / experienced); investment objective (growth / income / preservation).
+
+  **Capacity (4 items, deterministic bands, averaged → 0-100):**
+  - Income stability: stable salaried=100 / variable-but-predictable=60 / unpredictable=20
+  - Emergency fund: 6+ months=100 / 3-6=70 / 1-3=40 / <1=10
+  - Dependents: 0=100 / 1-2=70 / 3+=40
+  - Debt-to-income (excl. mortgage): <15%=100 / 15-35%=70 / 35-50%=40 / >50%=10
+
+  **Allocation curve (ADR-38), worked example:** `base_risky_fraction = 0.10 + (rounded_score/100) * 0.85`; horizon adjustment piecewise-linear through anchors (0y: -0.20, 3y: -0.10, 7y: 0.0, 15y+: +0.10); goals under 3y horizon capped at ~0.30 regardless of score; final clamped to [0.05, 0.95]. Worked example against the real production profile (moderate/3yr, effective score ≈60): `base = 0.10 + 0.60*0.85 = 0.61`, `horizon_adjustment(3) = -0.10` → `final = 0.51` (close to v1's old 0.50 bucket-based result at the same inputs, but now moves smoothly rather than only at fixed bucket boundaries).
