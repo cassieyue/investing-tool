@@ -68,3 +68,92 @@ def test_partial_status_counts_as_a_successful_run(tmp_db):
 
     flagged = health_check.run()
     assert "nightly" not in flagged
+
+
+def test_run_flags_profile_review_due_after_twelve_months(tmp_db):
+    from db import connection as conn_mod
+    from portfolio import investor_profile
+    import jobs.health_check as health_check
+
+    investor_profile.save_profile_version(
+        "default", {"q1": "B", "q2": "C", "q3": "B", "q4": "B"},
+        {"income_stability": "stable", "emergency_fund_months": "6+", "dependents": "0", "debt_to_income": "<15%"},
+        "some", "growth", as_of_date="2025-01-01",
+    )
+
+    flagged = health_check.run()
+
+    assert any("profile_review_due" in f or "default" in f for f in flagged)
+    row = conn_mod.fetchone(
+        "SELECT * FROM alerts WHERE alert_type='profile_review_due'", db_path=tmp_db,
+    )
+    assert row is not None
+
+
+def test_run_does_not_flag_profile_review_due_when_recently_scored(tmp_db):
+    from datetime import date
+    from portfolio import investor_profile
+    import jobs.health_check as health_check
+
+    investor_profile.save_profile_version(
+        "default", {"q1": "B", "q2": "C", "q3": "B", "q4": "B"},
+        {"income_stability": "stable", "emergency_fund_months": "6+", "dependents": "0", "debt_to_income": "<15%"},
+        "some", "growth", as_of_date=date.today().isoformat(),
+    )
+
+    health_check.run()
+
+    from db import connection as conn_mod
+    row = conn_mod.fetchone(
+        "SELECT * FROM alerts WHERE alert_type='profile_review_due'", db_path=tmp_db,
+    )
+    assert row is None
+
+
+def test_run_flags_goal_approaching_within_24_months(tmp_db):
+    from datetime import date, timedelta
+    from portfolio import investor_profile, investor_goals
+    import jobs.health_check as health_check
+
+    investor_profile.save_profile_version(
+        "default", {"q1": "B", "q2": "C", "q3": "B", "q4": "B"},
+        {"income_stability": "stable", "emergency_fund_months": "6+", "dependents": "0", "debt_to_income": "<15%"},
+        "some", "growth", as_of_date=date.today().isoformat(),
+    )
+    near_date = (date.today() + timedelta(days=400)).isoformat()  # ~13 months out
+    investor_goals.save_goal_version("default", "house", 50_000, near_date, 20_000)
+
+    health_check.run()
+
+    from db import connection as conn_mod
+    row = conn_mod.fetchone(
+        "SELECT * FROM alerts WHERE alert_type='goal_approaching'", db_path=tmp_db,
+    )
+    assert row is not None
+    assert "house" in row["message"]
+
+
+def test_run_checks_every_managed_account_independently(tmp_db):
+    from datetime import date
+    from portfolio import investor_profile
+    import jobs.health_check as health_check
+
+    investor_profile.save_profile_version(
+        "cassia-default", {"q1": "B", "q2": "C", "q3": "B", "q4": "B"},
+        {"income_stability": "stable", "emergency_fund_months": "6+", "dependents": "0", "debt_to_income": "<15%"},
+        "some", "growth", as_of_date="2025-01-01",
+    )
+    investor_profile.save_profile_version(
+        "parents-jean", {"q1": "B", "q2": "C", "q3": "B", "q4": "B"},
+        {"income_stability": "stable", "emergency_fund_months": "6+", "dependents": "0", "debt_to_income": "<15%"},
+        "some", "growth", as_of_date=date.today().isoformat(),
+    )
+
+    health_check.run()
+
+    from db import connection as conn_mod
+    rows = conn_mod.fetchall(
+        "SELECT * FROM alerts WHERE alert_type='profile_review_due'", db_path=tmp_db,
+    )
+    assert len(rows) == 1
+    assert "cassia-default" in rows[0]["message"]
