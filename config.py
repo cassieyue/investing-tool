@@ -27,6 +27,26 @@ SECTOR_ETFS = {
     "Communication Services": "XLC",
 }
 
+# Strategic asset-class allocation map. The dict key is the asset class
+# itself (what a risk-based recommendation should be expressed in terms
+# of); the value is today's chosen REPRESENTATIVE security used to price
+# and optimize that class -- it is a pricing/optimization proxy, not a
+# purchase recommendation. Which specific fund is actually best for an
+# investor to buy in each slice (expense ratio, tax efficiency, what they
+# already hold, etc.) is a separate, not-yet-built decision -- swapping
+# the value here never requires touching portfolio/recommend.py's logic.
+# Distinct from SECTOR_ETFS above, which sector_rotation.py uses for its
+# own, different purpose (tactical sector-momentum ranking).
+ASSET_CLASS_ETFS = {
+    "US Large-Cap": "VOO",
+    "US Mid-Cap": "VO",
+    "US Small-Cap": "VB",
+    "International Developed": "VEA",
+    "Emerging Markets": "VWO",
+    "US Bonds": "BND",
+    "REITs": "VNQ",
+}
+
 # Macro reference instruments (risk regime signals)
 MACRO_INSTRUMENTS = {
     "spy": "SPY",    # S&P 500

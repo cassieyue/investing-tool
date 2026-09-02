@@ -71,6 +71,72 @@ def test_recommend_portfolio_composes_split_and_optimizer_correctly(tmp_db):
     assert call_args.args[2] == pytest.approx(blended)
 
 
+def test_default_candidates_are_the_asset_class_etfs_not_sector_etfs():
+    """The default optimizer candidate set must be the strategic asset-class
+    lineup (config.ASSET_CLASS_ETFS), not the GICS sector ETFs -- sector
+    ETFs are for signals/sector_rotation.py's tactical ranking, a different
+    purpose from a risk-based strategic allocation."""
+    import portfolio.recommend as mod
+    assert mod._DEFAULT_CANDIDATES == list(config.ASSET_CLASS_ETFS.values())
+    assert set(mod._DEFAULT_CANDIDATES).isdisjoint(set(config.SECTOR_ETFS.values()))
+
+
+def test_recommend_portfolio_labels_positions_with_asset_class(tmp_db):
+    """Each position must carry the asset-class name it represents, not
+    just the raw ticker -- so a caller can reason about "how much is in
+    US Large-Cap" without knowing or caring which specific fund (VOO today)
+    implements that slice."""
+    import portfolio.recommend as mod
+    _seed_profile_and_goal(tmp_db)
+
+    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
+         patch("portfolio.recommend.optimizer") as mock_opt, \
+         patch("portfolio.recommend.goal_funding") as mock_funding:
+        mock_rules.recommend_split.return_value = 0.6
+        mock_opt.compute_optimal_risky_portfolio.return_value = {
+            "weights": {"VOO": 0.7, "BND": 0.3},
+            "expected_return": 0.10, "volatility": 0.12, "sharpe": 0.6, "risk_free_rate_used": 0.04,
+        }
+        mock_funding.check_goal_funding.return_value = {
+            "implied_required_return": 0.07, "supported_return": 0.08,
+            "is_underfunded": False, "warning": None,
+        }
+
+        result = mod.recommend_portfolio(profile_name="default", goal_name="retirement", as_of_date="2026-09-01")
+
+    positions_by_ticker = {p["ticker"]: p for p in result["positions"]}
+    assert positions_by_ticker["VOO"]["asset_class"] == "US Large-Cap"
+    assert positions_by_ticker["BND"]["asset_class"] == "US Bonds"
+
+
+def test_recommend_portfolio_reports_none_asset_class_for_unrecognized_tickers(tmp_db):
+    """A caller who overrides candidate_tickers with something outside the
+    known asset-class taxonomy (e.g. a custom or sector-ETF list) must not
+    get a fabricated or incorrect asset-class label -- None, not a guess."""
+    import portfolio.recommend as mod
+    _seed_profile_and_goal(tmp_db)
+
+    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
+         patch("portfolio.recommend.optimizer") as mock_opt, \
+         patch("portfolio.recommend.goal_funding") as mock_funding:
+        mock_rules.recommend_split.return_value = 0.6
+        mock_opt.compute_optimal_risky_portfolio.return_value = {
+            "weights": {"XLK": 1.0},
+            "expected_return": 0.10, "volatility": 0.12, "sharpe": 0.6, "risk_free_rate_used": 0.04,
+        }
+        mock_funding.check_goal_funding.return_value = {
+            "implied_required_return": 0.07, "supported_return": 0.08,
+            "is_underfunded": False, "warning": None,
+        }
+
+        result = mod.recommend_portfolio(
+            profile_name="default", goal_name="retirement",
+            candidate_tickers=["XLK"], as_of_date="2026-09-01",
+        )
+
+    assert result["positions"][0]["asset_class"] is None
+
+
 def test_recommend_portfolio_risky_and_risk_free_fractions_sum_to_one(tmp_db):
     """Fix 2 regression: risk_free_fraction must be rounded to the same
     precision (4dp) as risky_fraction, or the two can fail to sum to 1.0."""
