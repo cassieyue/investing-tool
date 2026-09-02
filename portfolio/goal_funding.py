@@ -56,7 +56,15 @@ def check_goal_funding(
             if is_underfunded else None
         )
     else:
-        implied_required_return = (goal_version["target_amount"] / capital) ** (1 / horizon) - 1
+        try:
+            implied_required_return = (goal_version["target_amount"] / capital) ** (1 / horizon) - 1
+        except OverflowError:
+            # A goal due almost immediately (horizon near zero) with capital
+            # far below its target raises 1/horizon to an exponent large
+            # enough that float exponentiation overflows. The goal is
+            # unfundable in the time available either way, so treat it as
+            # infinitely underfunded rather than crashing the recommendation.
+            implied_required_return = float("inf")
         is_underfunded = implied_required_return > supported
         warning = (
             f"Goal {goal_version['goal_name']!r} needs an estimated "
