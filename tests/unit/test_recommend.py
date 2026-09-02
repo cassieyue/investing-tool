@@ -137,6 +137,121 @@ def test_recommend_portfolio_reports_none_asset_class_for_unrecognized_tickers(t
     assert result["positions"][0]["asset_class"] is None
 
 
+def test_recommend_portfolio_scenarios_returns_three_labeled_scenarios(tmp_db):
+    """_seed_profile_and_goal's answers score effective_risk_score=65.0
+    (Moderately Aggressive, 60-80) -- down -> Moderate (40-60) midpoint 50,
+    up -> Aggressive (80-100) midpoint 90."""
+    import portfolio.recommend as mod
+    _seed_profile_and_goal(tmp_db)
+
+    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
+         patch("portfolio.recommend.optimizer") as mock_opt, \
+         patch("portfolio.recommend.goal_funding") as mock_funding:
+        mock_rules.recommend_split.side_effect = lambda score, horizon: score / 100
+        mock_opt.compute_optimal_risky_portfolio.return_value = {
+            "weights": {"VOO": 1.0},
+            "expected_return": 0.10, "volatility": 0.12, "sharpe": 0.6, "risk_free_rate_used": 0.04,
+        }
+        mock_funding.check_goal_funding.return_value = {
+            "implied_required_return": 0.07, "supported_return": 0.08,
+            "is_underfunded": False, "warning": None,
+        }
+
+        scenarios = mod.recommend_portfolio_scenarios(
+            profile_name="default", goal_name="retirement", as_of_date="2026-09-01",
+        )
+
+    assert scenarios["matched"]["effective_risk_score_used"] == pytest.approx(65.0)
+    assert scenarios["matched"]["risk_band"] == "Moderately Aggressive"
+    assert scenarios["more_conservative"]["effective_risk_score_used"] == pytest.approx(50.0)
+    assert scenarios["more_conservative"]["risk_band"] == "Moderate"
+    assert scenarios["more_aggressive"]["effective_risk_score_used"] == pytest.approx(90.0)
+    assert scenarios["more_aggressive"]["risk_band"] == "Aggressive"
+
+    # dollar amounts must actually differ across scenarios, in the right order
+    assert (
+        scenarios["more_conservative"]["risky_capital"]
+        < scenarios["matched"]["risky_capital"]
+        < scenarios["more_aggressive"]["risky_capital"]
+    )
+
+    # only "matched" (your real profile) writes a real funding_check --
+    # the other two are hypothetical "what if" views, not audit events
+    assert "funding_check" in scenarios["matched"]
+    assert "funding_check" not in scenarios["more_conservative"]
+    assert "funding_check" not in scenarios["more_aggressive"]
+    mock_funding.check_goal_funding.assert_called_once()
+
+    # the optimizer only runs once -- weights are score-invariant per the
+    # two-fund separation theorem, so all 3 scenarios reuse the same run
+    mock_opt.compute_optimal_risky_portfolio.assert_called_once()
+    assert scenarios["more_conservative"]["risky_portfolio"] is scenarios["matched"]["risky_portfolio"]
+    assert scenarios["more_aggressive"]["risky_portfolio"] is scenarios["matched"]["risky_portfolio"]
+
+
+def test_recommend_portfolio_scenarios_omits_more_aggressive_at_top_band(tmp_db):
+    """A profile already scored in the top band (Aggressive, 80-100) has no
+    adjacent band above it -- more_aggressive must be None, not a guess or
+    a duplicate of matched."""
+    import portfolio.recommend as mod
+    from portfolio import investor_profile, investor_goals
+    investor_profile.save_profile_version(
+        "default", {"q1": "C", "q2": "D", "q3": "C", "q4": "C"},
+        {"income_stability": "stable", "emergency_fund_months": "6+", "dependents": "0", "debt_to_income": "<15%"},
+        "experienced", "growth", as_of_date="2026-09-01",
+    )  # tolerance=100, capacity=100 -> effective=100 (no prior version, unsmoothed)
+    investor_goals.save_goal_version(
+        "default", "retirement", target_amount=20_000, target_date="2036-09-01", capital_allocated=10_000,
+    )
+
+    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
+         patch("portfolio.recommend.optimizer") as mock_opt, \
+         patch("portfolio.recommend.goal_funding") as mock_funding:
+        mock_rules.recommend_split.side_effect = lambda score, horizon: score / 100
+        mock_opt.compute_optimal_risky_portfolio.return_value = {
+            "weights": {"VOO": 1.0},
+            "expected_return": 0.10, "volatility": 0.12, "sharpe": 0.6, "risk_free_rate_used": 0.04,
+        }
+        mock_funding.check_goal_funding.return_value = {
+            "implied_required_return": 0.07, "supported_return": 0.08,
+            "is_underfunded": False, "warning": None,
+        }
+
+        scenarios = mod.recommend_portfolio_scenarios(
+            profile_name="default", goal_name="retirement", as_of_date="2026-09-01",
+        )
+
+    assert scenarios["matched"]["effective_risk_score_used"] == pytest.approx(100.0)
+    assert scenarios["matched"]["risk_band"] == "Aggressive"
+    assert scenarios["more_aggressive"] is None
+    assert scenarios["more_conservative"] is not None
+
+
+def test_recommend_portfolio_scenarios_degrades_gracefully_when_optimizer_returns_none(tmp_db):
+    import portfolio.recommend as mod
+    _seed_profile_and_goal(tmp_db)
+
+    with patch("portfolio.recommend.allocation_rules") as mock_rules, \
+         patch("portfolio.recommend.optimizer") as mock_opt, \
+         patch("portfolio.recommend.goal_funding") as mock_funding:
+        mock_rules.recommend_split.side_effect = lambda score, horizon: score / 100
+        mock_opt.compute_optimal_risky_portfolio.return_value = None
+        mock_funding.check_goal_funding.return_value = {
+            "implied_required_return": 0.07, "supported_return": None,
+            "is_underfunded": True, "warning": "needs more risk",
+        }
+
+        scenarios = mod.recommend_portfolio_scenarios(
+            profile_name="default", goal_name="retirement", as_of_date="2026-09-01",
+        )
+
+    for key in ("matched", "more_conservative", "more_aggressive"):
+        assert scenarios[key]["risky_portfolio"] is None
+        assert scenarios[key]["positions"] == []
+        assert scenarios[key]["risky_capital"] == 0.0
+        assert scenarios[key]["risk_free_capital"] == pytest.approx(10_000.0)
+
+
 def test_recommend_portfolio_risky_and_risk_free_fractions_sum_to_one(tmp_db):
     """Fix 2 regression: risk_free_fraction must be rounded to the same
     precision (4dp) as risky_fraction, or the two can fail to sum to 1.0."""
