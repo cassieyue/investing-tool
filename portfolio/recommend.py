@@ -140,8 +140,19 @@ def recommend_portfolio_scenarios(
         candidate_tickers=candidate_tickers, as_of_date=as_of_date, max_weight=max_weight,
     )
 
+    # Re-fetched rather than threaded through from the recommend_portfolio()
+    # call above -- cheap, local reads, and this tool has no concurrency
+    # (single operator, synchronous), so these should always agree with
+    # what that call just used. Guarded anyway: a raw TypeError on a
+    # None lookup would be a confusing failure mode for what should be
+    # unreachable in practice.
     profile = investor_profile.get_latest_profile_version(profile_name)
     goal = investor_goals.get_latest_goal(profile_name, goal_name)
+    if profile is None or goal is None:
+        raise ValueError(
+            f"profile {profile_name!r} or goal {goal_name!r} disappeared between "
+            f"lookups -- this should be unreachable in a single-operator session."
+        )
     as_of = as_of_date or date.today().isoformat()
     horizon = investor_goals.horizon_years(goal["target_date"], as_of)
     capital = goal["capital_allocated"]

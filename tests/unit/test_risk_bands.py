@@ -50,6 +50,14 @@ def test_adjacent_band_midpoint_rejects_invalid_direction():
         risk_bands.adjacent_band_midpoint(50, "sideways")
 
 
+def test_label_for_score_rejects_out_of_range_score():
+    from portfolio import risk_bands
+    with pytest.raises(ValueError, match="score"):
+        risk_bands.label_for_score(101.0)
+    with pytest.raises(ValueError, match="score"):
+        risk_bands.label_for_score(-1.0)
+
+
 def test_adjacent_band_midpoint_still_works_from_edge_bands_toward_the_middle():
     from portfolio import risk_bands
     # bottom band going "up" and top band going "down" must both work fine

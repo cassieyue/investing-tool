@@ -23,6 +23,11 @@ _BANDS = [
 
 
 def _band_index_for_score(score: float) -> int:
+    """Returns the index into _BANDS whose [low, high) range contains score.
+    Raises ValueError if score is outside 0-100, matching
+    allocation_rules.recommend_split()'s equivalent guard on the same value."""
+    if not (0 <= score <= 100):
+        raise ValueError(f"score must be 0-100, got {score!r}")
     for i, (low, high, _label) in enumerate(_BANDS):
         if low <= score < high:
             return i
