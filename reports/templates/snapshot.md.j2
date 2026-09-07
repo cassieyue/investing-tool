@@ -1,0 +1,33 @@
+{# reports/templates/snapshot.md.j2 #}
+# Weekly Snapshot — {{ date }}
+
+## Macro Regime
+{% if macro %}**{{ macro.regime }}** ({{ macro.regime_score }}/{{ macro.factors_used }} factors)
+{% else %}_No macro data available for this date._
+{% endif %}
+
+## Sector Rotation
+{% for s in sectors %}{{ loop.index }}. {{ s.sector }} (rank {{ s.rank }})
+{% else %}_No sector data available for this date._
+{% endfor %}
+
+## Shortlist ({{ shortlist|length }} names){% if screener_computed_at %} — computed {{ screener_computed_at }}{% endif %}
+{% for stock in shortlist %}
+- **{{ stock.ticker }}** — {{ stock.sector }} (sector rank {{ stock.sector_rank }}, composite {{ stock.composite_score }})
+  _AI thesis not generated for automated snapshots — ask Claude Code to generate one via MCP._
+{% else %}
+_No candidates passed the screener for this date._
+{% endfor %}
+
+## Past Ideas (~4 weeks ago)
+{% for idea in past_ideas %}- {{ idea.ticker }}: entered {{ idea.entry_date }} @ {{ idea.entry_price }}, return {{ idea.return_pct }}
+{% else %}_No tracked ideas from ~4 weeks ago yet._
+{% endfor %}
+
+## Pipeline Health
+**Undelivered alerts:** {{ pipeline_health.undelivered_alerts|length }}
+{% for a in pipeline_health.undelivered_alerts %}- [{{ a.alert_type }}] {{ a.ticker or 'pipeline' }}: {{ a.message }}
+{% endfor %}
+**Recent jobs:**
+{% for j in pipeline_health.recent_jobs %}- {{ j.job_name }} ({{ j.run_date }}): {{ j.status }}, {{ j.rows_processed }} rows
+{% endfor %}
