@@ -89,3 +89,32 @@ def test_render_writes_markdown_file_and_marks_alerts_delivered(tmp_path):
     assert Path(path).exists()
     assert "2026-09-01" in Path(path).read_text()
     assert alert_row["delivered"] == 1
+
+
+def test_render_rejects_path_traversal_date_formats(tmp_path):
+    """Verify render() raises ValueError for invalid date formats (including path traversal attempts)."""
+    db_path = str(tmp_path / "test_research.db")
+    connection.init_schema(db_path=db_path)
+    output_dir = tmp_path / "output"
+
+    invalid_dates = [
+        "../../etc/passwd",
+        "2026-09-01/../../etc/passwd",
+        "../../../../../../../etc/passwd",
+        "not-a-date",
+        "2026/09/01",
+        "09-01-2026",
+        "2026-9-1",
+        "2026-09-1",
+        "2026-09-01-extra",
+    ]
+
+    with patch.object(config, "DB_PATH", db_path):
+        for invalid_date in invalid_dates:
+            data = snapshot.build_snapshot_data("2026-09-01")
+            data["date"] = invalid_date
+            try:
+                snapshot.render(data, output_dir=str(output_dir))
+                assert False, f"Expected ValueError for date {invalid_date!r}"
+            except ValueError as e:
+                assert "Invalid date format" in str(e)

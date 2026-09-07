@@ -5,6 +5,7 @@ mcp_server/tools/read_tools.py's query functions directly (plain Python
 imports — read_tools.py has no dependency on the `mcp` package, only
 mcp_server/server.py does) instead of re-implementing the same SQL.
 """
+import re
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
@@ -15,6 +16,13 @@ from mcp_server.tools import read_tools
 
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
 _OUTPUT_DIR = config.BASE_DIR / "reports" / "output"
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _validate_date(date_str: str) -> None:
+    """Validate date format to prevent path traversal attacks."""
+    if not _DATE_RE.match(date_str):
+        raise ValueError(f"Invalid date format: {date_str!r}")
 
 
 def get_past_ideas(as_of_date: str) -> list[dict]:
@@ -43,6 +51,9 @@ def build_snapshot_data(as_of_date: str) -> dict:
 
 
 def render(snapshot_data: dict, output_dir: str = None) -> str:
+    # Validate date to prevent path traversal attacks
+    _validate_date(snapshot_data["date"])
+
     output_dir = Path(output_dir or _OUTPUT_DIR)
     output_dir.mkdir(parents=True, exist_ok=True)
     env = Environment(loader=FileSystemLoader(str(_TEMPLATES_DIR)))
