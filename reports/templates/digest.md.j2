@@ -1,0 +1,58 @@
+# Weekly Research Digest — {{ date }}
+
+## Macro Regime
+{% if macro %}**{{ macro.regime }}** ({{ macro.regime_score }}/{{ macro.factors_used }} factors)
+| Factor | Value |
+|---|---|
+| VIX | {{ macro.vix }} |
+| Yield curve (10Y-2Y) | {{ macro.yield_curve }} |
+| Breadth | {{ macro.breadth_pct }}% |
+{% else %}_No macro data available for this date._
+{% endif %}
+
+## Sector Rotation
+{% for s in sectors %}{{ loop.index }}. {{ s.sector }} — composite {{ s.composite_score }} (rank change {{ s.rank_change }})
+{% else %}_No sector data available for this date._
+{% endfor %}
+
+## Shortlist ({{ shortlist|length }} names){% if screener_computed_at %} — computed {{ screener_computed_at }}{% endif %}
+{% for stock in shortlist %}
+### {{ stock.ticker }} — {{ stock.sector }} (Sector rank: {{ stock.sector_rank }})
+| Signal | Value |
+|---|---|
+| Above 50MA / 200MA | {{ stock.above_50ma }} / {{ stock.above_200ma }} |
+| RSI | {{ stock.rsi }} |
+| MACD | {{ stock.macd_signal }} |
+| RS vs sector | {{ stock.rs_vs_sector }} |
+| EV/EBITDA (TTM) | {{ stock.ev_ebitda_ttm }} |
+| Revenue growth (TTM) | {{ stock.revenue_growth_ttm }} |
+
+{{ stock.thesis_text }}
+{% if stock.earnings_flag %}⚠️ {{ stock.earnings_flag }}{% endif %}
+{% else %}
+_No candidates passed the screener for this date._
+{% endfor %}
+
+## Past Ideas (~4 weeks ago)
+{% for idea in past_ideas %}- {{ idea.ticker }}: entered {{ idea.entry_date }} @ {{ idea.entry_price }} — return {{ idea.return_pct or "—" }} (SPY: {{ idea.spy_return_pct or "—" }})
+{% else %}_No tracked ideas from ~4 weeks ago yet._
+{% endfor %}
+
+## Thesis Alerts
+{% for alert in thesis_alerts %}- {{ alert.ticker }}: {{ alert.condition }} ({{ alert.actual }} vs threshold {{ alert.threshold }})
+{% else %}_No thesis integrity alerts._
+{% endfor %}
+
+## Pipeline Health
+**Undelivered alerts:** {{ pipeline_health.undelivered_alert_count }}{% if pipeline_health.undelivered_alert_count > pipeline_health.undelivered_alerts|length %} (showing most recent {{ pipeline_health.undelivered_alerts|length }}){% endif %}
+{% for alert_type, count in pipeline_health.undelivered_alerts_by_type.items() %}- {{ alert_type }}: {{ count }}
+{% endfor %}
+{% for a in pipeline_health.undelivered_alerts %}- [{{ a.alert_type }}] {{ a.ticker or 'pipeline' }}: {{ a.message }}
+{% else %}
+_No undelivered alerts._
+{% endfor %}
+**Recent jobs:**
+{% for j in pipeline_health.recent_jobs %}- {{ j.job_name }} ({{ j.run_date }}): {{ j.status }}, {{ j.rows_processed }} rows
+{% else %}
+_No job runs recorded yet._
+{% endfor %}

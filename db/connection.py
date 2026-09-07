@@ -35,18 +35,21 @@ def execute(sql: str, params: tuple = (), db_path: str = None) -> sqlite3.Cursor
         conn.close()
 
 
-def fetchall(sql: str, params: tuple = (), db_path: str = None) -> list:
-    """SELECT returning all rows as sqlite3.Row objects (column access by name)."""
-    conn = get_connection(db_path)
+def fetchall(sql: str, params: tuple = (), db_path: str = None, read_only: bool = False) -> list:
+    """SELECT returning all rows as sqlite3.Row objects (column access by name).
+    read_only=True opens a read-only connection (ADR-08) — used by MCP read
+    tool handlers so they can run concurrently with the pipeline's writes
+    under WAL mode without holding a write lock."""
+    conn = get_connection(db_path, read_only=read_only)
     try:
         return conn.execute(sql, params).fetchall()
     finally:
         conn.close()
 
 
-def fetchone(sql: str, params: tuple = (), db_path: str = None):
-    """SELECT returning first row or None."""
-    conn = get_connection(db_path)
+def fetchone(sql: str, params: tuple = (), db_path: str = None, read_only: bool = False):
+    """SELECT returning first row or None. See fetchall's read_only note."""
+    conn = get_connection(db_path, read_only=read_only)
     try:
         return conn.execute(sql, params).fetchone()
     finally:
