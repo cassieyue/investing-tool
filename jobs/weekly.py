@@ -13,16 +13,23 @@ Weekly job — runs Monday 7:00 AM local time, before market open.
    call, ~1,500-2,500 yfinance calls for sp500. A 30-day snapshot doesn't
    need daily freshness, so weekly avoids adding that load to the already-
    long nightly run.
+5. Automated snapshot (reports/snapshot.py) — no AI theses (arch-design.md
+   §4 step 8). Independent of step 4 — a snapshot failure shouldn't block
+   options data from having been refreshed, and vice versa. Marks this
+   week's alerts delivered=1.
 
 Per ADR-33 (dev/arch-design.md §17.1): fred_ingestion.fetch_latest() is
 intentionally NOT called here — jobs/nightly.py already refreshes fred_data
 every weekday night (ADR-31), so it's guaranteed fresh before this job runs
-Monday morning. tech-spec.md §18's steps 4-6 (AI theses, tracking, digest)
-are not wired here either — ai/thesis.py, tracking/performance.py,
-tracking/thesis_integrity.py, and reports/digest.py don't exist yet; this
-job will need a follow-up edit once they're built, the same incremental-
-wiring pattern jobs/nightly.py has already gone through across every phase
-this project has shipped.
+Monday morning. ai/thesis.py and mcp_server/ now exist but are
+interactive-only (ADR-05/ADR-08) — nothing for weekly.py to call.
+tracking/performance.py, tracking/thesis_integrity.py, and
+tracking/earnings_calendar.py still don't exist (dev-plan.md Week 9-10);
+this job will need a follow-up edit once they're built, the same
+incremental-wiring pattern jobs/nightly.py has already gone through across
+every phase this project has shipped. reports/digest.py exists but is
+on-demand only per arch-design.md's module responsibility table — it is
+never called from here.
 
 Logs all activity to job_log table (job_name='weekly').
 """
@@ -41,6 +48,7 @@ logger = logging.getLogger("weekly")
 
 from data import options_ingestion
 from db import connection
+from reports import snapshot
 from signals import sector_rotation, macro_regime
 from screener import screener
 
@@ -144,6 +152,21 @@ def run(as_of_date: str = None) -> None:
             "Options: skipped — as_of_date=%s is not today, and options_ingestion has no "
             "historical-chain capability (yfinance is live-quote only)", today,
         )
+
+    # 5. Automated snapshot — no AI theses (arch-design.md §4 step 8).
+    #    Independent of step 4 (options): a snapshot failure shouldn't
+    #    block options data from having been refreshed, and vice versa.
+    #    Counts as a flat 1 in rows_processed, same convention macro uses
+    #    (one entity: the snapshot file itself).
+    try:
+        snapshot_data = snapshot.build_snapshot_data(today)
+        snapshot_path = snapshot.render(snapshot_data)
+        rows_processed += 1
+        logger.info("Snapshot written: %s", snapshot_path)
+    except Exception as exc:
+        job_status = "partial"
+        errors.append(f"snapshot: {exc}")
+        logger.exception("snapshot.render failed: %s", exc)
 
     error_message = "; ".join(errors) if errors else None
 
