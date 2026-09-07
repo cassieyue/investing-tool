@@ -52,9 +52,19 @@ def test_get_past_ideas_excludes_recent_and_stale_entries(tmp_path):
         "VALUES ('AAPL','Apple','equity',1,'2026-01-01','2026-01-01')",
         db_path=db_path,
     )
+    connection.execute(
+        "INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at) "
+        "VALUES ('MSFT','Microsoft','equity',1,'2026-01-01','2026-01-01')",
+        db_path=db_path,
+    )
     # entered 3 days ago -- too recent to be a "~4 weeks ago" past idea
     connection.execute(
         "INSERT INTO recommendations (ticker, entry_date, entry_price) VALUES ('AAPL','2026-08-29',200.0)",
+        db_path=db_path,
+    )
+    # entered 40 days ago -- too stale (exceeds 35-day boundary) to be a "~4 weeks ago" past idea
+    connection.execute(
+        "INSERT INTO recommendations (ticker, entry_date, entry_price) VALUES ('MSFT','2026-07-22',420.0)",
         db_path=db_path,
     )
     with patch.object(config, "DB_PATH", db_path):
