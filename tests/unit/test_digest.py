@@ -132,17 +132,27 @@ def test_render_markdown_does_not_escape_angle_brackets(tmp_path):
     angle brackets as literal text (not HTML entities)."""
     db_path = str(tmp_path / "test_research.db")
     connection.init_schema(db_path=db_path)
-    _seed_shortlist(db_path)
+    stock = _seed_shortlist(db_path)
     output_dir = tmp_path / "output"
+    # Seed a cached thesis with actual angle brackets to verify markdown doesn't escape
+    signal_hash = formatter.compute_hash(formatter.build_payload(stock))
+    thesis_with_brackets = "<script>alert('XSS')</script>"
+    connection.execute(
+        "INSERT INTO theses (ticker, date, signal_hash, thesis_text) VALUES (?,?,?,?)",
+        ("NVDA", "2026-09-01", signal_hash, thesis_with_brackets),
+        db_path=db_path,
+    )
     with patch.object(config, "DB_PATH", db_path):
         data = digest.build_digest_data("2026-09-01")
         path = digest.render(data, format="markdown", output_dir=str(output_dir))
     content = Path(path).read_text()
-    # Verify the markdown file exists and doesn't contain escaped entities
+    # Verify the markdown file exists and contains literal angle brackets (not escaped)
     assert Path(path).exists()
-    # No &lt; or &gt; should appear in markdown (markdown doesn't escape these)
-    # The file should contain normal markdown/text, not HTML entities
-    assert "&lt;" not in content and "&gt;" not in content
+    # The markdown output should contain the literal <script> tag, not &lt;script&gt;
+    # This proves markdown autoescape is truly disabled
+    assert thesis_with_brackets in content
+    assert "&lt;" not in content
+    assert "&gt;" not in content
 
 
 def test_render_rejects_path_traversal_date_formats(tmp_path):
