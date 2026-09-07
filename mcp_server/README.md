@@ -3,12 +3,24 @@
 
 Exposes 10 tools to Claude Code over stdio (ADR-08, arch-design.md §7).
 
+## Install
+
+This project has no `requirements.txt`/`pyproject.toml` by established
+convention (dependencies are installed ad hoc — see the plan's
+reconciliation notes). Install the one dependency this server needs:
+
+    pip install mcp
+
+The server requires `python3` specifically — this machine (and `.mcp.json`,
+which Claude Code uses to auto-start the server) has no bare `python` on
+PATH, only `python3`.
+
 ## Start
 
 Registered in the project's `.mcp.json` — Claude Code starts it
 automatically per-session. To run it standalone for debugging:
 
-    python -m mcp_server.server
+    python3 -m mcp_server.server
 
 ## Tools
 
