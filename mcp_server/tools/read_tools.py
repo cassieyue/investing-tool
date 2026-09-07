@@ -92,17 +92,32 @@ def get_active_recommendations() -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+_ALERT_DISPLAY_LIMIT = 50
+
+
 def get_pipeline_health() -> dict[str, Any]:
-    """Undelivered alerts + last 7 job_log rows, per arch-design.md §4."""
-    alerts = connection.fetchall(
+    """Undelivered alerts (capped + summarized) + last 7 job_log rows, per
+    arch-design.md §4. The live DB's undelivered-alerts backlog can be in
+    the thousands (a known, documented, deliberately-deferred condition --
+    see project memory) -- returning all of them unbounded would blow past
+    any reasonable context/response size, so this returns a total count, a
+    per-type breakdown, and only the _ALERT_DISPLAY_LIMIT most recent rows
+    for display. Callers that need the full set should query the alerts
+    table directly."""
+    all_alerts = connection.fetchall(
         "SELECT * FROM alerts WHERE delivered = 0 ORDER BY date DESC",
         read_only=True,
     )
+    by_type: dict[str, int] = {}
+    for a in all_alerts:
+        by_type[a["alert_type"]] = by_type.get(a["alert_type"], 0) + 1
     jobs = connection.fetchall(
         "SELECT * FROM job_log ORDER BY id DESC LIMIT 7",
         read_only=True,
     )
     return {
-        "undelivered_alerts": [dict(r) for r in alerts],
+        "undelivered_alert_count": len(all_alerts),
+        "undelivered_alerts_by_type": by_type,
+        "undelivered_alerts": [dict(r) for r in all_alerts[:_ALERT_DISPLAY_LIMIT]],
         "recent_jobs": [dict(r) for r in jobs],
     }

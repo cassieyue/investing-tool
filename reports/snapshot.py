@@ -5,7 +5,6 @@ mcp_server/tools/read_tools.py's query functions directly (plain Python
 imports — read_tools.py has no dependency on the `mcp` package, only
 mcp_server/server.py does) instead of re-implementing the same SQL.
 """
-import re
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
@@ -13,16 +12,10 @@ from jinja2 import Environment, FileSystemLoader
 import config
 from db import connection
 from mcp_server.tools import read_tools
+from reports._shared import validate_date
 
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
 _OUTPUT_DIR = config.BASE_DIR / "reports" / "output"
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def _validate_date(date_str: str) -> None:
-    """Validate date format to prevent path traversal attacks."""
-    if not _DATE_RE.match(date_str):
-        raise ValueError(f"Invalid date format: {date_str!r}")
 
 
 def get_past_ideas(as_of_date: str) -> list[dict]:
@@ -52,7 +45,7 @@ def build_snapshot_data(as_of_date: str) -> dict:
 
 def render(snapshot_data: dict, output_dir: str = None) -> str:
     # Validate date to prevent path traversal attacks
-    _validate_date(snapshot_data["date"])
+    validate_date(snapshot_data["date"])
 
     output_dir = Path(output_dir or _OUTPUT_DIR)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -61,10 +54,24 @@ def render(snapshot_data: dict, output_dir: str = None) -> str:
     rendered = template.render(**snapshot_data)
     path = output_dir / f"{snapshot_data['date']}-snapshot.md"
     path.write_text(rendered)
-    _mark_alerts_delivered(snapshot_data["pipeline_health"]["undelivered_alerts"])
+    _mark_alerts_delivered(snapshot_data["date"])
     return str(path)
 
 
-def _mark_alerts_delivered(alerts: list[dict]) -> None:
-    for alert in alerts:
-        connection.execute("UPDATE alerts SET delivered = 1 WHERE id = ?", (alert["id"],))
+def _mark_alerts_delivered(report_date: str) -> None:
+    """Marks delivered only the alerts whose OWN date matches report_date --
+    not "whatever happened to be undelivered when this report was built."
+    This prevents an on-demand digest for an old date from silently
+    draining today's live alert queue (a cross-report race the previous
+    implementation had), and decouples marking from get_pipeline_health's
+    capped display list -- so this correctly drains however many alerts
+    match report_date, not just the first 50 shown."""
+    rows = connection.fetchall(
+        "SELECT id FROM alerts WHERE delivered = 0 AND date = ?",
+        (report_date,), read_only=True,
+    )
+    if rows:
+        connection.executemany(
+            "UPDATE alerts SET delivered = 1 WHERE id = ?",
+            [(r["id"],) for r in rows],
+        )

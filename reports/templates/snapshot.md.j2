@@ -25,9 +25,15 @@ _No candidates passed the screener for this date._
 {% endfor %}
 
 ## Pipeline Health
-**Undelivered alerts:** {{ pipeline_health.undelivered_alerts|length }}
+**Undelivered alerts:** {{ pipeline_health.undelivered_alert_count }}{% if pipeline_health.undelivered_alert_count > pipeline_health.undelivered_alerts|length %} (showing most recent {{ pipeline_health.undelivered_alerts|length }}){% endif %}
+{% for alert_type, count in pipeline_health.undelivered_alerts_by_type.items() %}- {{ alert_type }}: {{ count }}
+{% endfor %}
 {% for a in pipeline_health.undelivered_alerts %}- [{{ a.alert_type }}] {{ a.ticker or 'pipeline' }}: {{ a.message }}
+{% else %}
+_No undelivered alerts._
 {% endfor %}
 **Recent jobs:**
 {% for j in pipeline_health.recent_jobs %}- {{ j.job_name }} ({{ j.run_date }}): {{ j.status }}, {{ j.rows_processed }} rows
+{% else %}
+_No job runs recorded yet._
 {% endfor %}

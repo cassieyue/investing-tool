@@ -160,6 +160,24 @@ def test_get_pipeline_health_returns_undelivered_alerts_and_recent_jobs(tmp_path
     )
     with patch.object(config, "DB_PATH", db_path):
         result = read_tools.get_pipeline_health()
+    assert result["undelivered_alert_count"] == 1
+    assert result["undelivered_alerts_by_type"] == {"data_gap": 1}
     assert len(result["undelivered_alerts"]) == 1
     assert result["undelivered_alerts"][0]["ticker"] == "NVDA"
     assert len(result["recent_jobs"]) == 1
+
+
+def test_get_pipeline_health_caps_display_list_but_reports_full_count(tmp_path):
+    db_path = str(tmp_path / "test_research.db")
+    connection.init_schema(db_path=db_path)
+    for i in range(55):
+        connection.execute(
+            "INSERT INTO alerts (date, ticker, alert_type, message, delivered) "
+            "VALUES ('2026-09-01', ?, 'data_gap', 'missing price data', 0)",
+            (f"T{i:03d}",), db_path=db_path,
+        )
+    with patch.object(config, "DB_PATH", db_path):
+        result = read_tools.get_pipeline_health()
+    assert result["undelivered_alert_count"] == 55
+    assert result["undelivered_alerts_by_type"] == {"data_gap": 55}
+    assert len(result["undelivered_alerts"]) == 50

@@ -9,28 +9,21 @@ and tracking/earnings_calendar.py don't exist yet (dev-plan.md Week
 this module needs no changes once those modules land -- they'll
 populate the same keys this already returns.
 """
-import re
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from jinja2 import Environment, FileSystemLoader
 
 import config
 from ai import formatter, thesis
 from db import connection
 from mcp_server.tools import read_tools
 from reports import snapshot
+from reports._shared import validate_date
 
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
 _OUTPUT_DIR = config.BASE_DIR / "reports" / "output"
 
 _NO_THESIS_YET = "[No thesis yet — ask Claude Code to generate one for this ticker.]"
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def _validate_date(date_str: str) -> None:
-    """Validate date format to prevent path traversal attacks."""
-    if not _DATE_RE.match(date_str):
-        raise ValueError(f"Invalid date format: {date_str!r}")
 
 
 def _thesis_for(stock: dict) -> str:
@@ -61,33 +54,47 @@ def build_digest_data(as_of_date: str) -> dict:
     }
 
 
-def render(digest_data: dict, format: str, output_dir: str = None) -> str:
-    if format not in ("markdown", "html"):
+def render(digest_data: dict, output_format: str, output_dir: str = None) -> str:
+    if output_format not in ("markdown", "html"):
         raise ValueError(
-            f"Unsupported format {format!r} — 'pdf' is deferred (weasyprint "
+            f"Unsupported format {output_format!r} — 'pdf' is deferred (weasyprint "
             "not installed; needs libpango/libcairo system libs, see ADR-04)"
         )
     # Validate date to prevent path traversal attacks
-    _validate_date(digest_data["date"])
+    validate_date(digest_data["date"])
 
     output_dir = Path(output_dir or _OUTPUT_DIR)
     output_dir.mkdir(parents=True, exist_ok=True)
     # Enable autoescape for HTML format only to prevent XSS via user-supplied thesis_text
-    autoescape = (format == "html")
+    autoescape = (output_format == "html")
     env = Environment(
         loader=FileSystemLoader(str(_TEMPLATES_DIR)),
         autoescape=autoescape,
     )
-    template_name = "digest.md.j2" if format == "markdown" else "digest.html.j2"
-    ext = "md" if format == "markdown" else "html"
+    template_name = "digest.md.j2" if output_format == "markdown" else "digest.html.j2"
+    ext = "md" if output_format == "markdown" else "html"
     template = env.get_template(template_name)
     rendered = template.render(**digest_data)
     path = output_dir / f"{digest_data['date']}.{ext}"
     path.write_text(rendered)
-    _mark_alerts_delivered(digest_data["pipeline_health"]["undelivered_alerts"])
+    _mark_alerts_delivered(digest_data["date"])
     return str(path)
 
 
-def _mark_alerts_delivered(alerts: list[dict]) -> None:
-    for alert in alerts:
-        connection.execute("UPDATE alerts SET delivered = 1 WHERE id = ?", (alert["id"],))
+def _mark_alerts_delivered(report_date: str) -> None:
+    """Marks delivered only the alerts whose OWN date matches report_date --
+    not "whatever happened to be undelivered when this report was built."
+    This prevents an on-demand digest for an old date from silently
+    draining today's live alert queue (a cross-report race the previous
+    implementation had), and decouples marking from get_pipeline_health's
+    capped display list -- so this correctly drains however many alerts
+    match report_date, not just the first 50 shown."""
+    rows = connection.fetchall(
+        "SELECT id FROM alerts WHERE delivered = 0 AND date = ?",
+        (report_date,), read_only=True,
+    )
+    if rows:
+        connection.executemany(
+            "UPDATE alerts SET delivered = 1 WHERE id = ?",
+            [(r["id"],) for r in rows],
+        )

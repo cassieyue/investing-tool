@@ -50,7 +50,7 @@
 
 <h2>Past Ideas (~4 weeks ago)</h2>
 <ul>
-{% for idea in past_ideas %}<li>{{ idea.ticker }}: entered {{ idea.entry_date }} @ {{ idea.entry_price }} — return {{ idea.return_pct }} (SPY: {{ idea.spy_return_pct }})</li>
+{% for idea in past_ideas %}<li>{{ idea.ticker }}: entered {{ idea.entry_date }} @ {{ idea.entry_price }} — return {{ idea.return_pct or "—" }} (SPY: {{ idea.spy_return_pct or "—" }})</li>
 {% else %}<li class="muted">No tracked ideas from ~4 weeks ago yet.</li>{% endfor %}
 </ul>
 
@@ -61,13 +61,18 @@
 </ul>
 
 <h2>Pipeline Health</h2>
-<p>Undelivered alerts: {{ pipeline_health.undelivered_alerts|length }}</p>
+<p>Undelivered alerts: {{ pipeline_health.undelivered_alert_count }}{% if pipeline_health.undelivered_alert_count > pipeline_health.undelivered_alerts|length %} (showing most recent {{ pipeline_health.undelivered_alerts|length }}){% endif %}</p>
 <ul>
-{% for a in pipeline_health.undelivered_alerts %}<li>[{{ a.alert_type }}] {{ a.ticker or 'pipeline' }}: {{ a.message }}</li>{% endfor %}
+{% for alert_type, count in pipeline_health.undelivered_alerts_by_type.items() %}<li>{{ alert_type }}: {{ count }}</li>{% endfor %}
+</ul>
+<ul>
+{% for a in pipeline_health.undelivered_alerts %}<li>[{{ a.alert_type }}] {{ a.ticker or 'pipeline' }}: {{ a.message }}</li>
+{% else %}<li class="muted">No undelivered alerts.</li>{% endfor %}
 </ul>
 <p>Recent jobs:</p>
 <ul>
-{% for j in pipeline_health.recent_jobs %}<li>{{ j.job_name }} ({{ j.run_date }}): {{ j.status }}, {{ j.rows_processed }} rows</li>{% endfor %}
+{% for j in pipeline_health.recent_jobs %}<li>{{ j.job_name }} ({{ j.run_date }}): {{ j.status }}, {{ j.rows_processed }} rows</li>
+{% else %}<li class="muted">No job runs recorded yet.</li>{% endfor %}
 </ul>
 </body>
 </html>
