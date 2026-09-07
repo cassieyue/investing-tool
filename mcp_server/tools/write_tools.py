@@ -5,6 +5,7 @@ run_screener_now reuses the exact growth_momentum path jobs/weekly.py
 already runs, on demand.
 """
 from datetime import date as _date
+from typing import Any
 
 from ai import formatter, thesis
 from db import connection
@@ -40,7 +41,7 @@ def _assemble_row(ticker: str, as_of_date: str) -> dict | None:
     return result
 
 
-def store_thesis(ticker: str, thesis_text: str, as_of_date: str = None) -> dict:
+def store_thesis(ticker: str, thesis_text: str, as_of_date: str = None) -> dict[str, Any]:
     as_of_date = as_of_date or _date.today().isoformat()
     row = _assemble_row(ticker, as_of_date)
     if row is None:
@@ -57,7 +58,7 @@ def store_thesis(ticker: str, thesis_text: str, as_of_date: str = None) -> dict:
     return {"ticker": ticker, "signal_hash": signal_hash, "cached": False, "thesis_text": thesis_text}
 
 
-def run_screener_now(profile: str = "growth_momentum", as_of_date: str = None) -> dict:
+def run_screener_now(profile: str = "growth_momentum", as_of_date: str = None) -> dict[str, Any]:
     as_of_date = as_of_date or _date.today().isoformat()
     screener.run(profile, as_of_date)
     return read_tools.get_screener_output(as_of_date, profile)

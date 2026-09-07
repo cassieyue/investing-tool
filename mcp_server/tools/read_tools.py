@@ -5,11 +5,12 @@ lets these run concurrently with the pipeline's writes.
 """
 import json
 from datetime import date as _date
+from typing import Any
 
 from db import connection
 
 
-def get_macro_regime(as_of_date: str = None) -> dict:
+def get_macro_regime(as_of_date: str = None) -> dict[str, Any]:
     """Latest macro_signals row on or before as_of_date (default: today)."""
     as_of_date = as_of_date or _date.today().isoformat()
     row = connection.fetchone(
@@ -19,7 +20,7 @@ def get_macro_regime(as_of_date: str = None) -> dict:
     return dict(row) if row else {}
 
 
-def get_sector_rankings(as_of_date: str = None) -> list[dict]:
+def get_sector_rankings(as_of_date: str = None) -> list[dict[str, Any]]:
     """All sector_ranks rows for the latest date on or before as_of_date."""
     as_of_date = as_of_date or _date.today().isoformat()
     rows = connection.fetchall(
@@ -31,7 +32,7 @@ def get_sector_rankings(as_of_date: str = None) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def get_screener_output(as_of_date: str = None, profile: str = "growth_momentum") -> dict:
+def get_screener_output(as_of_date: str = None, profile: str = "growth_momentum") -> dict[str, Any]:
     """Materialized screener_runs row: shortlist + computed_at. Never
     re-runs the screener — that's run_screener_now's job (write_tools.py)."""
     as_of_date = as_of_date or _date.today().isoformat()
@@ -51,7 +52,7 @@ def get_screener_output(as_of_date: str = None, profile: str = "growth_momentum"
     }
 
 
-def get_signals(ticker: str, as_of_date: str = None) -> dict:
+def get_signals(ticker: str, as_of_date: str = None) -> dict[str, Any]:
     """Latest security_trend row for ticker on or before as_of_date."""
     as_of_date = as_of_date or _date.today().isoformat()
     row = connection.fetchone(
@@ -62,7 +63,7 @@ def get_signals(ticker: str, as_of_date: str = None) -> dict:
     return dict(row) if row else {}
 
 
-def get_financials(ticker: str) -> dict:
+def get_financials(ticker: str) -> dict[str, Any]:
     """Latest TTM financials row for ticker (financials retains one TTM
     row per ticker — no history, see screener.py's own known-limitation note)."""
     row = connection.fetchone(
@@ -72,7 +73,7 @@ def get_financials(ticker: str) -> dict:
     return dict(row) if row else {}
 
 
-def get_prices(ticker: str, limit: int = 252) -> list[dict]:
+def get_prices(ticker: str, limit: int = 252) -> list[dict[str, Any]]:
     """Most recent `limit` daily price rows for ticker, oldest first."""
     rows = connection.fetchall(
         "SELECT * FROM prices WHERE ticker = ? ORDER BY date DESC LIMIT ?",
@@ -81,7 +82,7 @@ def get_prices(ticker: str, limit: int = 252) -> list[dict]:
     return [dict(r) for r in reversed(rows)]
 
 
-def get_active_recommendations() -> list[dict]:
+def get_active_recommendations() -> list[dict[str, Any]]:
     """Open recommendations (exit_date IS NULL). Empty until
     tracking/performance.py exists (Week 9-10) — that's expected, not a bug."""
     rows = connection.fetchall(
@@ -91,7 +92,7 @@ def get_active_recommendations() -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def get_pipeline_health() -> dict:
+def get_pipeline_health() -> dict[str, Any]:
     """Undelivered alerts + last 7 job_log rows, per arch-design.md §4."""
     alerts = connection.fetchall(
         "SELECT * FROM alerts WHERE delivered = 0 ORDER BY date DESC",
