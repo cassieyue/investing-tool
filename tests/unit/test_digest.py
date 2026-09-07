@@ -71,7 +71,7 @@ def test_build_digest_data_thesis_alerts_and_earnings_flag_are_empty_for_now(tmp
 
 def test_render_rejects_pdf_format():
     with pytest.raises(ValueError, match="pdf"):
-        digest.render({"date": "2026-09-01"}, format="pdf")
+        digest.render({"date": "2026-09-01"}, output_format="pdf")
 
 
 def test_render_markdown_writes_file_and_marks_alerts_delivered(tmp_path):
@@ -86,11 +86,38 @@ def test_render_markdown_writes_file_and_marks_alerts_delivered(tmp_path):
     output_dir = tmp_path / "output"
     with patch.object(config, "DB_PATH", db_path):
         data = digest.build_digest_data("2026-09-01")
-        path = digest.render(data, format="markdown", output_dir=str(output_dir))
+        path = digest.render(data, output_format="markdown", output_dir=str(output_dir))
         alert_row = connection.fetchone("SELECT delivered FROM alerts WHERE ticker='NVDA'")
     assert path == str(output_dir / "2026-09-01.md")
     assert "NVDA" in Path(path).read_text()
     assert alert_row["delivered"] == 1
+
+
+def test_render_only_marks_alerts_matching_report_date_delivered(tmp_path):
+    """render() must only drain alerts dated the SAME as the report's
+    as_of_date -- an on-demand digest for an old date must not silently
+    mark today's live alert queue delivered too."""
+    db_path = str(tmp_path / "test_research.db")
+    connection.init_schema(db_path=db_path)
+    _seed_shortlist(db_path)
+    connection.execute(
+        "INSERT INTO alerts (date, ticker, alert_type, message, delivered) "
+        "VALUES ('2026-09-01','NVDA','data_gap','missing price data',0)",
+        db_path=db_path,
+    )
+    connection.execute(
+        "INSERT INTO alerts (date, ticker, alert_type, message, delivered) "
+        "VALUES ('2026-09-02','AAPL','data_gap','missing price data',0)",
+        db_path=db_path,
+    )
+    output_dir = tmp_path / "output"
+    with patch.object(config, "DB_PATH", db_path):
+        data = digest.build_digest_data("2026-09-01")
+        digest.render(data, output_format="markdown", output_dir=str(output_dir))
+        same_date_alert = connection.fetchone("SELECT delivered FROM alerts WHERE ticker='NVDA'")
+        other_date_alert = connection.fetchone("SELECT delivered FROM alerts WHERE ticker='AAPL'")
+    assert same_date_alert["delivered"] == 1
+    assert other_date_alert["delivered"] == 0
 
 
 def test_render_html_writes_self_contained_file(tmp_path):
@@ -100,7 +127,7 @@ def test_render_html_writes_self_contained_file(tmp_path):
     output_dir = tmp_path / "output"
     with patch.object(config, "DB_PATH", db_path):
         data = digest.build_digest_data("2026-09-01")
-        path = digest.render(data, format="html", output_dir=str(output_dir))
+        path = digest.render(data, output_format="html", output_dir=str(output_dir))
     content = Path(path).read_text()
     assert path == str(output_dir / "2026-09-01.html")
     assert "<html>" in content
@@ -118,7 +145,7 @@ def test_render_html_escapes_xss_in_thesis_text(tmp_path):
         data = digest.build_digest_data("2026-09-01")
         # Inject a malicious script into the thesis_text
         data["shortlist"][0]["thesis_text"] = "<script>alert('XSS')</script>"
-        path = digest.render(data, format="html", output_dir=str(output_dir))
+        path = digest.render(data, output_format="html", output_dir=str(output_dir))
     content = Path(path).read_text()
     # Verify that < and > are escaped, preventing script execution
     assert "&lt;script&gt;" in content
@@ -127,6 +154,12 @@ def test_render_html_escapes_xss_in_thesis_text(tmp_path):
     assert "alert(" in content or "&" in content  # depends on context
 
 
+# This escaping asymmetry with the HTML path is deliberate, not an oversight:
+# markdown output here is for a plain-text/terminal context that this pipeline
+# never re-renders as HTML, so escaping it would just produce visible &lt;/&gt;
+# garbage in the intended output format -- and the threat model for thesis_text
+# is inherently low-severity anyway, since the only "attacker" able to set it is
+# the same user who already has direct DB/MCP access via store_thesis.
 def test_render_markdown_does_not_escape_angle_brackets(tmp_path):
     """Markdown format should NOT autoescape, since markdown treats
     angle brackets as literal text (not HTML entities)."""
@@ -144,7 +177,7 @@ def test_render_markdown_does_not_escape_angle_brackets(tmp_path):
     )
     with patch.object(config, "DB_PATH", db_path):
         data = digest.build_digest_data("2026-09-01")
-        path = digest.render(data, format="markdown", output_dir=str(output_dir))
+        path = digest.render(data, output_format="markdown", output_dir=str(output_dir))
     content = Path(path).read_text()
     # Verify the markdown file exists and contains literal angle brackets (not escaped)
     assert Path(path).exists()
@@ -172,4 +205,4 @@ def test_render_rejects_path_traversal_date_formats(tmp_path):
     for invalid_date in invalid_dates:
         data = {"date": invalid_date, "pipeline_health": {"undelivered_alerts": []}}
         with pytest.raises(ValueError, match="Invalid date format"):
-            digest.render(data, format="html", output_dir=str(output_dir))
+            digest.render(data, output_format="html", output_dir=str(output_dir))

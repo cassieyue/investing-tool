@@ -91,6 +91,32 @@ def test_render_writes_markdown_file_and_marks_alerts_delivered(tmp_path):
     assert alert_row["delivered"] == 1
 
 
+def test_render_only_marks_alerts_matching_report_date_delivered(tmp_path):
+    """render() must only drain alerts dated the SAME as the report's
+    as_of_date -- an on-demand report for an old date must not silently
+    mark today's live alert queue delivered too."""
+    db_path = str(tmp_path / "test_research.db")
+    connection.init_schema(db_path=db_path)
+    connection.execute(
+        "INSERT INTO alerts (date, ticker, alert_type, message, delivered) "
+        "VALUES ('2026-09-01','NVDA','data_gap','missing price data',0)",
+        db_path=db_path,
+    )
+    connection.execute(
+        "INSERT INTO alerts (date, ticker, alert_type, message, delivered) "
+        "VALUES ('2026-09-02','AAPL','data_gap','missing price data',0)",
+        db_path=db_path,
+    )
+    output_dir = tmp_path / "output"
+    with patch.object(config, "DB_PATH", db_path):
+        data = snapshot.build_snapshot_data("2026-09-01")
+        snapshot.render(data, output_dir=str(output_dir))
+        same_date_alert = connection.fetchone("SELECT delivered FROM alerts WHERE ticker='NVDA'")
+        other_date_alert = connection.fetchone("SELECT delivered FROM alerts WHERE ticker='AAPL'")
+    assert same_date_alert["delivered"] == 1
+    assert other_date_alert["delivered"] == 0
+
+
 def test_render_rejects_path_traversal_date_formats(tmp_path):
     """Verify render() raises ValueError for invalid date formats (including path traversal attempts)."""
     db_path = str(tmp_path / "test_research.db")
