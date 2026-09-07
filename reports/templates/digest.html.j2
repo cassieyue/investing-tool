@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Weekly Research Digest — {{ date }}</title>
+<style>
+  body { font-family: -apple-system, Helvetica, Arial, sans-serif; max-width: 900px; margin: 2rem auto; color: #1a1a1a; }
+  h1, h2, h3 { color: #0f172a; }
+  table { border-collapse: collapse; width: 100%; margin: 0.5rem 0 1rem; }
+  th, td { border: 1px solid #e2e8f0; padding: 4px 8px; text-align: left; font-size: 0.9rem; }
+  .stock { border: 1px solid #e2e8f0; border-radius: 6px; padding: 1rem; margin-bottom: 1rem; }
+  .muted { color: #64748b; font-style: italic; }
+  .alert { color: #b91c1c; }
+</style>
+</head>
+<body>
+<h1>Weekly Research Digest — {{ date }}</h1>
+
+<h2>Macro Regime</h2>
+{% if macro %}<p><strong>{{ macro.regime }}</strong> ({{ macro.regime_score }}/{{ macro.factors_used }} factors)</p>
+<table><tr><th>Factor</th><th>Value</th></tr>
+<tr><td>VIX</td><td>{{ macro.vix }}</td></tr>
+<tr><td>Yield curve (10Y-2Y)</td><td>{{ macro.yield_curve }}</td></tr>
+<tr><td>Breadth</td><td>{{ macro.breadth_pct }}%</td></tr>
+</table>
+{% else %}<p class="muted">No macro data available for this date.</p>{% endif %}
+
+<h2>Sector Rotation</h2>
+<ol>
+{% for s in sectors %}<li>{{ s.sector }} — composite {{ s.composite_score }} (rank change {{ s.rank_change }})</li>
+{% else %}<li class="muted">No sector data available for this date.</li>{% endfor %}
+</ol>
+
+<h2>Shortlist ({{ shortlist|length }} names){% if screener_computed_at %} — computed {{ screener_computed_at }}{% endif %}</h2>
+{% for stock in shortlist %}
+<div class="stock">
+<h3>{{ stock.ticker }} — {{ stock.sector }} (Sector rank: {{ stock.sector_rank }})</h3>
+<table><tr><th>Signal</th><th>Value</th></tr>
+<tr><td>Above 50MA / 200MA</td><td>{{ stock.above_50ma }} / {{ stock.above_200ma }}</td></tr>
+<tr><td>RSI</td><td>{{ stock.rsi }}</td></tr>
+<tr><td>MACD</td><td>{{ stock.macd_signal }}</td></tr>
+<tr><td>RS vs sector</td><td>{{ stock.rs_vs_sector }}</td></tr>
+<tr><td>EV/EBITDA (TTM)</td><td>{{ stock.ev_ebitda_ttm }}</td></tr>
+<tr><td>Revenue growth (TTM)</td><td>{{ stock.revenue_growth_ttm }}</td></tr>
+</table>
+<p>{{ stock.thesis_text }}</p>
+{% if stock.earnings_flag %}<p class="alert">⚠️ {{ stock.earnings_flag }}</p>{% endif %}
+</div>
+{% else %}<p class="muted">No candidates passed the screener for this date.</p>{% endfor %}
+
+<h2>Past Ideas (~4 weeks ago)</h2>
+<ul>
+{% for idea in past_ideas %}<li>{{ idea.ticker }}: entered {{ idea.entry_date }} @ {{ idea.entry_price }} — return {{ idea.return_pct }} (SPY: {{ idea.spy_return_pct }})</li>
+{% else %}<li class="muted">No tracked ideas from ~4 weeks ago yet.</li>{% endfor %}
+</ul>
+
+<h2>Thesis Alerts</h2>
+<ul>
+{% for alert in thesis_alerts %}<li>{{ alert.ticker }}: {{ alert.condition }} ({{ alert.actual }} vs threshold {{ alert.threshold }})</li>
+{% else %}<li class="muted">No thesis integrity alerts.</li>{% endfor %}
+</ul>
+
+<h2>Pipeline Health</h2>
+<p>Undelivered alerts: {{ pipeline_health.undelivered_alerts|length }}</p>
+<ul>
+{% for a in pipeline_health.undelivered_alerts %}<li>[{{ a.alert_type }}] {{ a.ticker or 'pipeline' }}: {{ a.message }}</li>{% endfor %}
+</ul>
+<p>Recent jobs:</p>
+<ul>
+{% for j in pipeline_health.recent_jobs %}<li>{{ j.job_name }} ({{ j.run_date }}): {{ j.status }}, {{ j.rows_processed }} rows</li>{% endfor %}
+</ul>
+</body>
+</html>
