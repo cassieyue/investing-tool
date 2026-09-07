@@ -9,9 +9,10 @@ and tracking/earnings_calendar.py don't exist yet (dev-plan.md Week
 this module needs no changes once those modules land -- they'll
 populate the same keys this already returns.
 """
+import re
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 import config
 from ai import formatter, thesis
@@ -23,6 +24,13 @@ _TEMPLATES_DIR = Path(__file__).parent / "templates"
 _OUTPUT_DIR = config.BASE_DIR / "reports" / "output"
 
 _NO_THESIS_YET = "[No thesis yet — ask Claude Code to generate one for this ticker.]"
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _validate_date(date_str: str) -> None:
+    """Validate date format to prevent path traversal attacks."""
+    if not _DATE_RE.match(date_str):
+        raise ValueError(f"Invalid date format: {date_str!r}")
 
 
 def _thesis_for(stock: dict) -> str:
@@ -59,9 +67,17 @@ def render(digest_data: dict, format: str, output_dir: str = None) -> str:
             f"Unsupported format {format!r} — 'pdf' is deferred (weasyprint "
             "not installed; needs libpango/libcairo system libs, see ADR-04)"
         )
+    # Validate date to prevent path traversal attacks
+    _validate_date(digest_data["date"])
+
     output_dir = Path(output_dir or _OUTPUT_DIR)
     output_dir.mkdir(parents=True, exist_ok=True)
-    env = Environment(loader=FileSystemLoader(str(_TEMPLATES_DIR)))
+    # Enable autoescape for HTML format only to prevent XSS via user-supplied thesis_text
+    autoescape = (format == "html")
+    env = Environment(
+        loader=FileSystemLoader(str(_TEMPLATES_DIR)),
+        autoescape=autoescape,
+    )
     template_name = "digest.md.j2" if format == "markdown" else "digest.html.j2"
     ext = "md" if format == "markdown" else "html"
     template = env.get_template(template_name)

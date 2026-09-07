@@ -105,3 +105,61 @@ def test_render_html_writes_self_contained_file(tmp_path):
     assert path == str(output_dir / "2026-09-01.html")
     assert "<html>" in content
     assert "NVDA" in content
+
+
+def test_render_html_escapes_xss_in_thesis_text(tmp_path):
+    """HTML autoescape should escape <script> tags and other HTML special
+    characters in user-supplied thesis_text to prevent XSS."""
+    db_path = str(tmp_path / "test_research.db")
+    connection.init_schema(db_path=db_path)
+    _seed_shortlist(db_path)
+    output_dir = tmp_path / "output"
+    with patch.object(config, "DB_PATH", db_path):
+        data = digest.build_digest_data("2026-09-01")
+        # Inject a malicious script into the thesis_text
+        data["shortlist"][0]["thesis_text"] = "<script>alert('XSS')</script>"
+        path = digest.render(data, format="html", output_dir=str(output_dir))
+    content = Path(path).read_text()
+    # Verify that < and > are escaped, preventing script execution
+    assert "&lt;script&gt;" in content
+    assert "<script>" not in content
+    # Ensure alert text itself is still present but escaped
+    assert "alert(" in content or "&" in content  # depends on context
+
+
+def test_render_markdown_does_not_escape_angle_brackets(tmp_path):
+    """Markdown format should NOT autoescape, since markdown treats
+    angle brackets as literal text (not HTML entities)."""
+    db_path = str(tmp_path / "test_research.db")
+    connection.init_schema(db_path=db_path)
+    _seed_shortlist(db_path)
+    output_dir = tmp_path / "output"
+    with patch.object(config, "DB_PATH", db_path):
+        data = digest.build_digest_data("2026-09-01")
+        path = digest.render(data, format="markdown", output_dir=str(output_dir))
+    content = Path(path).read_text()
+    # Verify the markdown file exists and doesn't contain escaped entities
+    assert Path(path).exists()
+    # No &lt; or &gt; should appear in markdown (markdown doesn't escape these)
+    # The file should contain normal markdown/text, not HTML entities
+    assert "&lt;" not in content and "&gt;" not in content
+
+
+def test_render_rejects_path_traversal_date_formats(tmp_path):
+    """Path traversal attempts via date field should be rejected."""
+    output_dir = tmp_path / "output"
+    invalid_dates = [
+        "../../etc/passwd",
+        "../../../secret",
+        "2026-09-01/../..",
+        "not-a-date",
+        "2026/09/01",
+        "09-01-2026",
+        "2026-9-1",
+        "",
+        "..\\..\\windows\\system32",
+    ]
+    for invalid_date in invalid_dates:
+        data = {"date": invalid_date, "pipeline_health": {"undelivered_alerts": []}}
+        with pytest.raises(ValueError, match="Invalid date format"):
+            digest.render(data, format="html", output_dir=str(output_dir))
