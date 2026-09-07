@@ -110,3 +110,35 @@ def test_init_schema_is_idempotent(tmp_db):
         "earnings_calendar", "alerts", "job_log",
     }
     assert expected.issubset(table_names)
+
+
+def test_fetchall_read_only_can_select(tmp_db):
+    connection.execute(
+        "INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at) "
+        "VALUES ('AAPL','Apple','equity',1,'2026-01-01','2026-01-01')",
+        db_path=tmp_db,
+    )
+    rows = connection.fetchall("SELECT * FROM securities", db_path=tmp_db, read_only=True)
+    assert len(rows) == 1
+    assert rows[0]["ticker"] == "AAPL"
+
+
+def test_fetchall_read_only_rejects_writes(tmp_db):
+    with pytest.raises(sqlite3.OperationalError):
+        connection.fetchall(
+            "INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at) "
+            "VALUES ('MSFT','Microsoft','equity',1,'2026-01-01','2026-01-01')",
+            db_path=tmp_db, read_only=True,
+        )
+
+
+def test_fetchone_read_only_can_select(tmp_db):
+    connection.execute(
+        "INSERT INTO securities (ticker, name, security_type, active, created_at, updated_at) "
+        "VALUES ('GOOG','Alphabet','equity',1,'2026-01-01','2026-01-01')",
+        db_path=tmp_db,
+    )
+    row = connection.fetchone(
+        "SELECT * FROM securities WHERE ticker='GOOG'", db_path=tmp_db, read_only=True
+    )
+    assert row["name"] == "Alphabet"
