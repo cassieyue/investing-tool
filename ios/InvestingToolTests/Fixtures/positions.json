@@ -1,0 +1,16 @@
+{
+  "allocations": [{
+    "name": "example_basket",
+    "positions": [
+      {"ticker": "AAA", "target_weight": 0.6, "entry_date": "2026-07-01", "entry_price": 100.0, "shares": 10.0,
+       "last_close": 120.0, "last_date": "2026-10-09", "pnl_pct": 0.2, "stop_loss_price": 75.0,
+       "pct_to_stop": 0.6, "status": "open"},
+      {"ticker": "BBB", "target_weight": 0.4, "entry_date": "2026-07-01", "entry_price": 50.0, "shares": 4.0,
+       "last_close": null, "last_date": null, "pnl_pct": null, "stop_loss_price": 40.0,
+       "pct_to_stop": null, "status": "open"}
+    ],
+    "cost_basis": 1200.0,
+    "market_value": 1400.0,
+    "pnl_pct": 0.16666666666666674
+  }]
+}

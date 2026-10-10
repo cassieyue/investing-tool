@@ -1,0 +1,8 @@
+{
+  "macro": null,
+  "sectors": [{"sector": "Energy", "rank": 1, "rank_change": null, "composite_score": null}],
+  "sector_date": "2026-10-05",
+  "screener": {"profile": "growth_momentum", "run_date": null, "shortlist": [{"ticker": "NVDA", "composite_score": null}]},
+  "jobs": [{"job_name": "nightly", "run_date": "2026-10-07", "status": "partial"}],
+  "undelivered_alerts": 0
+}

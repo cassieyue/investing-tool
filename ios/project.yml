@@ -1,0 +1,43 @@
+name: InvestingTool
+options:
+  bundleIdPrefix: com.cassiayue
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  InvestingTool:
+    type: application
+    platform: iOS
+    sources: [InvestingTool]
+    info:
+      path: InvestingTool/Info.plist
+      properties:
+        CFBundleDisplayName: Investing
+        UILaunchScreen: {}
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            localhost:
+              NSExceptionAllowsInsecureHTTPLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cassiayue.InvestingTool
+  InvestingToolTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [InvestingToolTests]
+    dependencies:
+      - target: InvestingTool
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  InvestingTool:
+    build:
+      targets:
+        InvestingTool: all
+    test:
+      targets: [InvestingToolTests]
