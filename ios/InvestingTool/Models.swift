@@ -15,7 +15,7 @@ struct Macro: Decodable, Equatable {
     let regimeScore: Int?
     let vix: Double?
     let yieldCurve: Double?
-    let spxVs200ma: Int?
+    let spxVs200Ma: Int?
     let breadthPct: Double?
 }
 
@@ -68,8 +68,8 @@ struct TickerDetail: Decodable, Equatable {
 
 struct Signals: Decodable, Equatable {
     let date: String
-    let above50ma: Int?
-    let above200ma: Int?
+    let above50Ma: Int?
+    let above200Ma: Int?
     let maAlignment: Int?
     let rsi: Double?
     let macdSignal: String?

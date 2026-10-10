@@ -22,7 +22,7 @@ struct RegimeCard: View {
                 Text("VIX \(MarketFormatting.number(macro.vix, digits: 1)) · 10y–2y \(MarketFormatting.number(macro.yieldCurve, digits: 2))")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Text(spxLine(macro.spxVs200ma))
+                Text(spxLine(macro.spxVs200Ma))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Text("As of \(macro.date)")

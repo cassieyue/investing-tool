@@ -51,6 +51,10 @@ struct MarketView: View {
     private func load() async {
         do {
             state = .loaded(try await client.market())
+        } catch is CancellationError {
+            return
+        } catch let error as URLError where error.code == .cancelled {
+            return
         } catch let error as APIError {
             state = .failed(error)
         } catch {

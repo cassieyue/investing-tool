@@ -49,4 +49,14 @@ final class ModelDecodingTests: XCTestCase {
             XCTFail("unexpected error: \(error)")
         }
     }
+
+    func testMovingAverageKeysDecodeWithCapitalM() throws {
+        let macro = try APIClient.decoder.decode(
+            Macro.self, from: Data(#"{"date":"2026-10-05","spx_vs_200ma":1}"#.utf8))
+        XCTAssertEqual(macro.spxVs200Ma, 1)
+        let signals = try APIClient.decoder.decode(
+            Signals.self, from: Data(#"{"date":"2026-10-05","above_50ma":1,"above_200ma":0}"#.utf8))
+        XCTAssertEqual(signals.above50Ma, 1)
+        XCTAssertEqual(signals.above200Ma, 0)
+    }
 }
