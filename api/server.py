@@ -16,17 +16,29 @@ DEFAULT_PORT = 8765
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _host_allowed(self) -> bool:
+        host = self.headers.get("Host")
+        port = self.server.server_address[1]
+        return host in {
+            f"localhost:{port}", f"127.0.0.1:{port}", "localhost", "127.0.0.1",
+        }
+
     def _respond(self) -> None:
-        url = urlsplit(self.path)
-        status, body = routes.handle(self.command, url.path, url.query)
+        if not self._host_allowed():
+            status = 403
+            body = {"error": f"forbidden host: {self.headers.get('Host')}"}
+        else:
+            url = urlsplit(self.path)
+            status, body = routes.handle(self.command, url.path, url.query)
         data = json.dumps(body, default=str).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
-    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _respond
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _respond
 
 
 def make_server(port: int) -> ThreadingHTTPServer:

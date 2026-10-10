@@ -24,3 +24,5 @@ Serves `http://127.0.0.1:8765` (loopback only). Override the port with
 | `/positions` | open positions by allocation with P&L and distance to stop |
 
 Errors are `{"error": "..."}` with 400 / 404 / 405 / 500.
+
+iOS client: see [ios/README.md](../ios/README.md).
