@@ -168,7 +168,7 @@ def positions() -> dict[str, Any]:
     rows = connection.fetchall(
         """SELECT p.allocation_name, p.ticker, p.target_weight, p.entry_date, p.entry_price,
                   p.shares, p.dollar_amount, p.stop_loss_price, p.status,
-                  (SELECT close FROM prices WHERE ticker = p.ticker ORDER BY date DESC LIMIT 1) AS last_close,
+                  (SELECT COALESCE(close, adj_close) FROM prices WHERE ticker = p.ticker ORDER BY date DESC LIMIT 1) AS last_close,
                   (SELECT date FROM prices WHERE ticker = p.ticker ORDER BY date DESC LIMIT 1) AS last_date
            FROM portfolio_positions p
            WHERE p.status = 'open'
@@ -190,9 +190,9 @@ def positions() -> dict[str, Any]:
             "shares": r["shares"],
             "last_close": last,
             "last_date": r["last_date"],
-            "pnl_pct": last / r["entry_price"] - 1 if last is not None else None,
+            "pnl_pct": last / r["entry_price"] - 1 if last is not None and r["entry_price"] else None,
             "stop_loss_price": r["stop_loss_price"],
-            "pct_to_stop": last / r["stop_loss_price"] - 1 if last is not None else None,
+            "pct_to_stop": last / r["stop_loss_price"] - 1 if last is not None and r["stop_loss_price"] else None,
             "status": r["status"],
         })
         alloc["cost_basis"] += r["dollar_amount"]

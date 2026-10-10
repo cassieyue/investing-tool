@@ -269,3 +269,41 @@ def test_positions_pnl_and_missing_price(db):
     assert alloc["cost_basis"] == pytest.approx(1200.0)
     assert alloc["market_value"] == pytest.approx(1400.0)  # MU valued at entry: 10*120 + 4*50
     assert alloc["pnl_pct"] == pytest.approx(1400.0 / 1200.0 - 1)
+
+
+def test_positions_last_close_falls_back_to_adj_close(db):
+    _seed_security(db, "NVDA")
+    _seed_position(db, "ai_infra", "NVDA", 100.0, 10, 75.0)
+    for date, close, adj in [("2026-10-08", 110.0, 110.0), ("2026-10-09", None, 130.0)]:
+        connection.execute(
+            "INSERT INTO prices (ticker, date, close, adj_close) VALUES ('NVDA',?,?,?)", (date, close, adj), db_path=db,
+        )
+
+    _, body = _get("/positions")
+
+    [nvda] = body["allocations"][0]["positions"]
+    assert nvda["last_close"] == 130.0
+    assert nvda["last_date"] == "2026-10-09"
+    assert nvda["pnl_pct"] == pytest.approx(0.3)
+
+
+def test_positions_zero_stop_or_entry_price_does_not_crash(db):
+    _seed_security(db, "NVDA")
+    _seed_security(db, "MU")
+    _seed_position(db, "ai_infra", "NVDA", 100.0, 10, 0.0, weight=0.6)
+    _seed_position(db, "ai_infra", "MU", 0.0, 4, 40.0, weight=0.4)
+    for ticker in ("NVDA", "MU"):
+        connection.execute(
+            "INSERT INTO prices (ticker, date, close, adj_close) VALUES (?,'2026-10-09',120.0,120.0)",
+            (ticker,), db_path=db,
+        )
+
+    status, body = _get("/positions")
+
+    assert status == 200
+    nvda, mu = body["allocations"][0]["positions"]
+    assert nvda["stop_loss_price"] == 0.0
+    assert nvda["pct_to_stop"] is None
+    assert nvda["pnl_pct"] == pytest.approx(0.2)
+    assert mu["pnl_pct"] is None
+    assert mu["pct_to_stop"] == pytest.approx(120.0 / 40.0 - 1)
