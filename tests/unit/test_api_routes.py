@@ -224,3 +224,48 @@ def test_prices_unknown_ticker_is_404(db):
 def test_prices_none_yet_is_empty(db):
     _seed_security(db, "NVDA")
     assert _get("/tickers/NVDA/prices") == (200, [])
+
+
+def _seed_position(db, allocation, ticker, entry_price, shares, stop, status="open", weight=0.5):
+    connection.execute(
+        "INSERT INTO portfolio_positions (allocation_name, ticker, target_weight, entry_date, entry_price, shares, "
+        "dollar_amount, stop_loss_pct, stop_loss_price, rebalance_band_pct, status) "
+        "VALUES (?,?,?,'2026-07-01',?,?,?,0.25,?,0.2,?)",
+        (allocation, ticker, weight, entry_price, shares, entry_price * shares, stop, status), db_path=db,
+    )
+
+
+def test_positions_empty(db):
+    assert _get("/positions") == (200, {"allocations": []})
+
+
+def test_positions_pnl_and_missing_price(db):
+    for t in ("NVDA", "MU", "QCOM"):
+        _seed_security(db, t)
+    _seed_position(db, "ai_infra", "NVDA", 100.0, 10, 75.0, weight=0.6)
+    _seed_position(db, "ai_infra", "MU", 50.0, 4, 40.0, weight=0.4)
+    _seed_position(db, "ai_infra", "QCOM", 10.0, 1, 8.0, status="closed")
+    for date, close in [("2026-10-08", 110.0), ("2026-10-09", 120.0)]:
+        connection.execute(
+            "INSERT INTO prices (ticker, date, close, adj_close) VALUES ('NVDA',?,?,?)", (date, close, close), db_path=db,
+        )
+
+    status, body = _get("/positions")
+
+    assert status == 200
+    [alloc] = body["allocations"]
+    assert alloc["name"] == "ai_infra"
+    assert [p["ticker"] for p in alloc["positions"]] == ["NVDA", "MU"]
+    nvda, mu = alloc["positions"]
+    assert nvda["last_close"] == 120.0
+    assert nvda["last_date"] == "2026-10-09"
+    assert nvda["pnl_pct"] == pytest.approx(0.2)
+    assert nvda["pct_to_stop"] == pytest.approx(0.6)
+    assert nvda["stop_loss_price"] == 75.0
+    assert nvda["status"] == "open"
+    assert mu["last_close"] is None
+    assert mu["pnl_pct"] is None
+    assert mu["pct_to_stop"] is None
+    assert alloc["cost_basis"] == pytest.approx(1200.0)
+    assert alloc["market_value"] == pytest.approx(1400.0)  # MU valued at entry: 10*120 + 4*50
+    assert alloc["pnl_pct"] == pytest.approx(1400.0 / 1200.0 - 1)

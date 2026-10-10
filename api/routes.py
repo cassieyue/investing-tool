@@ -48,6 +48,8 @@ def _dispatch(path: str, params: dict[str, list[str]]) -> Any:
         return ticker_detail(parts[1])
     if len(parts) == 3 and parts[0] == "tickers" and parts[2] == "prices":
         return prices(parts[1], _param(params, "days"))
+    if parts == ["positions"]:
+        return positions()
     raise ApiError(404, f"not found: {path}")
 
 
@@ -157,3 +159,45 @@ def prices(raw: str, days_raw: str | None) -> list[dict[str, Any]]:
         {"date": r["date"], "close": r["close"] if r["close"] is not None else r["adj_close"]}
         for r in read_tools.get_prices(ticker, days)
     ]
+
+
+def positions() -> dict[str, Any]:
+    """Open positions grouped by allocation, each priced at its latest close.
+    A position with no price rows has null price fields and counts at entry
+    value in its allocation's market_value."""
+    rows = connection.fetchall(
+        """SELECT p.allocation_name, p.ticker, p.target_weight, p.entry_date, p.entry_price,
+                  p.shares, p.dollar_amount, p.stop_loss_price, p.status,
+                  (SELECT close FROM prices WHERE ticker = p.ticker ORDER BY date DESC LIMIT 1) AS last_close,
+                  (SELECT date FROM prices WHERE ticker = p.ticker ORDER BY date DESC LIMIT 1) AS last_date
+           FROM portfolio_positions p
+           WHERE p.status = 'open'
+           ORDER BY p.allocation_name, p.target_weight DESC, p.ticker""",
+        read_only=True,
+    )
+    allocations: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        alloc = allocations.setdefault(
+            r["allocation_name"],
+            {"name": r["allocation_name"], "positions": [], "cost_basis": 0.0, "market_value": 0.0},
+        )
+        last = r["last_close"]
+        alloc["positions"].append({
+            "ticker": r["ticker"],
+            "target_weight": r["target_weight"],
+            "entry_date": r["entry_date"],
+            "entry_price": r["entry_price"],
+            "shares": r["shares"],
+            "last_close": last,
+            "last_date": r["last_date"],
+            "pnl_pct": last / r["entry_price"] - 1 if last is not None else None,
+            "stop_loss_price": r["stop_loss_price"],
+            "pct_to_stop": last / r["stop_loss_price"] - 1 if last is not None else None,
+            "status": r["status"],
+        })
+        alloc["cost_basis"] += r["dollar_amount"]
+        alloc["market_value"] += r["shares"] * (last if last is not None else r["entry_price"])
+    for alloc in allocations.values():
+        basis = alloc["cost_basis"]
+        alloc["pnl_pct"] = alloc["market_value"] / basis - 1 if basis else None
+    return {"allocations": list(allocations.values())}
