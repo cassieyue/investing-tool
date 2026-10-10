@@ -96,3 +96,131 @@ def test_market_with_data(db):
         {"job_name": "weekly", "run_date": "2026-09-07", "status": "success"},
     ]
     assert body["undelivered_alerts"] == 2
+
+
+def _seed_search_universe(db):
+    _seed_security(db, "NVDA", "NVIDIA Corp")
+    _seed_security(db, "NVO", "Novo Nordisk")
+    _seed_security(db, "CNVS", "Canvas Bio")
+    _seed_security(db, "OLDNV", "Nvidia Legacy", active=0)
+
+
+def test_search_orders_exact_then_prefix_then_name(db):
+    _seed_search_universe(db)
+    status, body = _get("/tickers", "q=nv")
+    assert status == 200
+    assert [r["ticker"] for r in body] == ["NVDA", "NVO", "CNVS"]
+    assert body[0] == {"ticker": "NVDA", "name": "NVIDIA Corp", "sector": "Technology", "security_type": "equity"}
+    assert [r["ticker"] for r in _get("/tickers", "q=NVO")[1]][0] == "NVO"
+
+
+def test_search_decodes_url_encoding(db):
+    _seed_search_universe(db)
+    assert [r["ticker"] for r in _get("/tickers", "q=NVIDIA%20Corp")[1]] == ["NVDA"]
+
+
+def test_search_treats_wildcards_literally(db):
+    _seed_search_universe(db)
+    assert _get("/tickers", "q=%25") == (200, [])
+    assert _get("/tickers", "q=_") == (200, [])
+
+
+def test_search_empty_query_returns_nothing(db):
+    _seed_search_universe(db)
+    assert _get("/tickers", "") == (200, [])
+    assert _get("/tickers", "q=%20%20") == (200, [])
+
+
+def test_search_caps_at_25(db):
+    for i in range(30):
+        _seed_security(db, f"A{i:02d}")
+    assert len(_get("/tickers", "q=A")[1]) == 25
+
+
+def test_ticker_detail(db):
+    _seed_security(db, "NVDA", "NVIDIA Corp")
+    connection.execute(
+        "INSERT INTO security_trend (date, ticker, above_50ma, above_200ma, ma_alignment, rsi, macd_signal, rs_vs_sector) "
+        "VALUES ('2026-09-07','NVDA',1,1,1,61.5,'bullish',1.2)", db_path=db,
+    )
+    connection.execute(
+        "INSERT INTO financials (ticker, period, period_type, report_date, revenue, pe_ttm) "
+        "VALUES ('NVDA','TTM','ttm','2026-08-27',1.5e11,45.0)", db_path=db,
+    )
+    connection.execute(
+        "INSERT INTO theses (ticker, date, signal_hash, thesis_text) VALUES ('NVDA','2026-09-07','h1','Strong.')",
+        db_path=db,
+    )
+
+    status, body = _get("/tickers/NVDA")
+
+    assert status == 200
+    assert body["ticker"] == "NVDA"
+    assert body["name"] == "NVIDIA Corp"
+    assert body["sector"] == "Technology"
+    assert body["signals"]["rsi"] == 61.5
+    assert body["signals"]["macd_signal"] == "bullish"
+    assert body["financials"]["pe_ttm"] == 45.0
+    assert body["thesis"] == {"date": "2026-09-07", "thesis_text": "Strong."}
+
+
+def test_ticker_detail_lowercase_path(db):
+    _seed_security(db, "NVDA", "NVIDIA Corp")
+    status, body = _get("/tickers/nvda")
+    assert status == 200
+    assert body["ticker"] == "NVDA"
+
+
+def test_ticker_detail_without_data_has_nulls(db):
+    _seed_security(db, "NVDA")
+    _, body = _get("/tickers/NVDA")
+    assert body["signals"] is None
+    assert body["financials"] is None
+    assert body["thesis"] is None
+
+
+def test_ticker_detail_unknown_is_404(db):
+    assert _get("/tickers/ZZZZ") == (404, {"error": "unknown ticker: ZZZZ"})
+
+
+@pytest.mark.parametrize("raw", ["BAD$", "1ABC", "ABCDEFGHIJK"])
+def test_ticker_detail_invalid_is_400(db, raw):
+    status, body = _get(f"/tickers/{raw}")
+    assert status == 400
+    assert body == {"error": f"invalid ticker: {raw}"}
+
+
+def _seed_prices(db):
+    _seed_security(db, "NVDA")
+    for date, close, adj in [("2026-10-07", 100.0, 100.0), ("2026-10-08", None, 101.0), ("2026-10-09", 102.0, 102.0)]:
+        connection.execute(
+            "INSERT INTO prices (ticker, date, close, adj_close) VALUES ('NVDA',?,?,?)", (date, close, adj), db_path=db,
+        )
+
+
+def test_prices_oldest_first_with_adj_close_fallback(db):
+    _seed_prices(db)
+    assert _get("/tickers/NVDA/prices", "days=2") == (200, [
+        {"date": "2026-10-08", "close": 101.0},
+        {"date": "2026-10-09", "close": 102.0},
+    ])
+
+
+def test_prices_default_days_returns_all_when_fewer(db):
+    _seed_prices(db)
+    assert len(_get("/tickers/NVDA/prices")[1]) == 3
+
+
+@pytest.mark.parametrize("days", ["abc", "0", "1261", "-5"])
+def test_prices_invalid_days_is_400(db, days):
+    _seed_prices(db)
+    assert _get("/tickers/NVDA/prices", f"days={days}") == (400, {"error": "days must be an integer from 1 to 1260"})
+
+
+def test_prices_unknown_ticker_is_404(db):
+    assert _get("/tickers/ZZZZ/prices")[0] == 404
+
+
+def test_prices_none_yet_is_empty(db):
+    _seed_security(db, "NVDA")
+    assert _get("/tickers/NVDA/prices") == (200, [])

@@ -12,6 +12,9 @@ from mcp_server.tools import read_tools
 
 TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 TOP_SECTORS = 5
+SEARCH_LIMIT = 25
+DEFAULT_DAYS = 252
+MAX_DAYS = 1260
 
 
 class ApiError(Exception):
@@ -39,7 +42,41 @@ def _dispatch(path: str, params: dict[str, list[str]]) -> Any:
         return {"ok": True}
     if parts == ["market"]:
         return market()
+    if parts == ["tickers"]:
+        return search(_param(params, "q"))
+    if len(parts) == 2 and parts[0] == "tickers":
+        return ticker_detail(parts[1])
+    if len(parts) == 3 and parts[0] == "tickers" and parts[2] == "prices":
+        return prices(parts[1], _param(params, "days"))
     raise ApiError(404, f"not found: {path}")
+
+
+def _param(params: dict[str, list[str]], name: str) -> str | None:
+    values = params.get(name)
+    return values[0] if values else None
+
+
+def _ticker(raw: str) -> str:
+    """Upper-case and validate a ticker from the URL; must exist in securities."""
+    ticker = raw.upper()
+    if not TICKER_RE.match(ticker):
+        raise ApiError(400, f"invalid ticker: {raw}")
+    row = connection.fetchone("SELECT 1 FROM securities WHERE ticker = ?", (ticker,), read_only=True)
+    if not row:
+        raise ApiError(404, f"unknown ticker: {ticker}")
+    return ticker
+
+
+def _days(raw: str | None) -> int:
+    if raw is None:
+        return DEFAULT_DAYS
+    try:
+        days = int(raw)
+    except ValueError:
+        days = 0
+    if not 1 <= days <= MAX_DAYS:
+        raise ApiError(400, f"days must be an integer from 1 to {MAX_DAYS}")
+    return days
 
 
 def market() -> dict[str, Any]:
@@ -74,3 +111,49 @@ def market() -> dict[str, Any]:
         "jobs": [dict(j) for j in jobs],
         "undelivered_alerts": alerts["n"],
     }
+
+
+def search(q: str | None) -> list[dict[str, Any]]:
+    """Active securities whose ticker starts with, or name contains, q.
+    Exact ticker first, then ticker-prefix matches, then name matches."""
+    q = (q or "").strip()
+    if not q:
+        return []
+    escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    prefix = escaped.upper() + "%"
+    rows = connection.fetchall(
+        r"""SELECT ticker, name, sector, security_type FROM securities
+            WHERE active = 1 AND (ticker LIKE ? ESCAPE '\' OR name LIKE ? ESCAPE '\')
+            ORDER BY CASE WHEN ticker = ? THEN 0 WHEN ticker LIKE ? ESCAPE '\' THEN 1 ELSE 2 END, ticker
+            LIMIT ?""",
+        (prefix, f"%{escaped}%", q.upper(), prefix, SEARCH_LIMIT),
+        read_only=True,
+    )
+    return [dict(r) for r in rows]
+
+
+def ticker_detail(raw: str) -> dict[str, Any]:
+    ticker = _ticker(raw)
+    sec = connection.fetchone(
+        "SELECT ticker, name, sector, industry, security_type, market_cap FROM securities WHERE ticker = ?",
+        (ticker,), read_only=True,
+    )
+    thesis = connection.fetchone(
+        "SELECT date, thesis_text FROM theses WHERE ticker = ? ORDER BY date DESC LIMIT 1",
+        (ticker,), read_only=True,
+    )
+    return {
+        **dict(sec),
+        "signals": read_tools.get_signals(ticker) or None,
+        "financials": read_tools.get_financials(ticker) or None,
+        "thesis": dict(thesis) if thesis else None,
+    }
+
+
+def prices(raw: str, days_raw: str | None) -> list[dict[str, Any]]:
+    ticker = _ticker(raw)
+    days = _days(days_raw)
+    return [
+        {"date": r["date"], "close": r["close"] if r["close"] is not None else r["adj_close"]}
+        for r in read_tools.get_prices(ticker, days)
+    ]
