@@ -59,4 +59,24 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(signals.above50Ma, 1)
         XCTAssertEqual(signals.above200Ma, 0)
     }
+
+    func testLiveSearchFixtureDecodes() throws {
+        let results = try fixture("search", as: [TickerSummary].self)
+        XCTAssertFalse(results.isEmpty)
+        XCTAssertLessThanOrEqual(results.count, 25)
+    }
+
+    func testLivePricesFixtureDecodes() throws {
+        let prices = try fixture("prices", as: [PricePoint].self)
+        XCTAssertFalse(prices.isEmpty)
+        XCTAssertNotNil(prices.last?.day)
+    }
+
+    func testThesisAndNullSectionsDecode() throws {
+        let detail = try fixture("ticker_with_thesis", as: TickerDetail.self)
+        XCTAssertEqual(detail.thesis?.thesisText, "Example thesis text.")
+        XCTAssertNil(detail.signals)
+        XCTAssertNil(detail.financials)
+        XCTAssertNil(detail.marketCap)
+    }
 }

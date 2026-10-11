@@ -1,0 +1,5 @@
+{
+  "ticker": "AAA", "name": "Example Corp", "sector": null, "industry": null, "security_type": "equity",
+  "market_cap": null, "signals": null, "financials": null,
+  "thesis": {"date": "2026-10-01", "thesis_text": "Example thesis text."}
+}

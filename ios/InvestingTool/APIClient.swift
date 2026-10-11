@@ -4,12 +4,31 @@ enum APIError: Error, Equatable, LocalizedError {
     case unreachable
     case server(status: Int, message: String)
     case decoding(String)
+    case transport(String)
 
     var errorDescription: String? {
         switch self {
         case .unreachable: "Can't reach the API."
         case .server(let status, let message): "Server error \(status): \(message)"
         case .decoding(let detail): "Unexpected response: \(detail)"
+        case .transport(let detail): "Network problem: \(detail)"
+        }
+    }
+
+    var isNotFound: Bool {
+        if case .server(404, _) = self { return true }
+        return false
+    }
+
+    /// Maps any error a load can throw to an `APIError`; nil means the load was cancelled
+    /// (a tab switch, a superseded search) and the screen should stay as it is.
+    static func from(_ error: Error) -> APIError? {
+        switch error {
+        case is CancellationError: return nil
+        case let error as URLError where error.code == .cancelled: return nil
+        case let error as APIError: return error
+        case let error as URLError: return .transport(error.localizedDescription)
+        default: return .transport(error.localizedDescription)
         }
     }
 }
@@ -33,6 +52,18 @@ struct APIClient {
 
     func market() async throws -> MarketResponse {
         try await get("market")
+    }
+
+    func search(_ query: String) async throws -> [TickerSummary] {
+        try await get("tickers", query: [URLQueryItem(name: "q", value: query)])
+    }
+
+    func ticker(_ symbol: String) async throws -> TickerDetail {
+        try await get("tickers/\(symbol)")
+    }
+
+    func prices(_ symbol: String, days: Int = ChartRange.oneYear.days) async throws -> [PricePoint] {
+        try await get("tickers/\(symbol)/prices", query: [URLQueryItem(name: "days", value: String(days))])
     }
 
     func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {

@@ -6,8 +6,7 @@ struct UnreachableView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label(error == .unreachable ? "Can't reach the API" : "Something went wrong",
-                  systemImage: "wifi.exclamationmark")
+            Label(title, systemImage: "wifi.exclamationmark")
         } description: {
             if error == .unreachable {
                 Text("Start it on your Mac from the investing-tool folder:\n`python3 -m api.server`")
@@ -16,6 +15,14 @@ struct UnreachableView: View {
             }
         } actions: {
             Button("Retry", action: retry).buttonStyle(.borderedProminent)
+        }
+    }
+
+    private var title: String {
+        switch error {
+        case .unreachable: "Can't reach the API"
+        case .transport: "Network problem"
+        default: "Something went wrong"
         }
     }
 }

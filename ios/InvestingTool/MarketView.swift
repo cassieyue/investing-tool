@@ -8,12 +8,15 @@ struct MarketView: View {
     }
 
     @State private var state: LoadState = .loading
+    /// Set when a refresh fails after data has loaded: the last data stays on screen under a banner.
+    @State private var refreshError: APIError?
     private let client = APIClient()
 
     var body: some View {
         NavigationStack {
             content
                 .navigationTitle("Market")
+                .navigationDestination(for: String.self) { TickerDetailView(symbol: $0) }
         }
         .task { await load() }
     }
@@ -30,6 +33,9 @@ struct MarketView: View {
             }
         case .loaded(let market):
             List {
+                if let refreshError {
+                    Section { StaleDataBanner(error: refreshError) }
+                }
                 Section("Macro regime") {
                     RegimeCard(macro: market.macro)
                 }
@@ -51,14 +57,31 @@ struct MarketView: View {
     private func load() async {
         do {
             state = .loaded(try await client.market())
-        } catch is CancellationError {
-            return
-        } catch let error as URLError where error.code == .cancelled {
-            return
-        } catch let error as APIError {
-            state = .failed(error)
+            refreshError = nil
         } catch {
-            state = .failed(.server(status: 0, message: error.localizedDescription))
+            guard let mapped = APIError.from(error) else { return }
+            if case .loaded = state {
+                refreshError = mapped
+            } else {
+                state = .failed(mapped)
+            }
+        }
+    }
+}
+
+struct StaleDataBanner: View {
+    let error: APIError
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(error == .unreachable ? "Can't reach the API" : "Refresh failed").font(.subheadline.bold())
+                Text("Showing the last data loaded. Pull down to try again.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
         }
     }
 }

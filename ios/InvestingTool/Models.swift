@@ -98,6 +98,17 @@ struct Thesis: Decodable, Equatable {
 struct PricePoint: Decodable, Equatable {
     let date: String
     let close: Double?
+
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    /// The trading day as a Date (UTC midnight) for charting; nil if the API sent an unexpected format.
+    var day: Date? { Self.dayFormatter.date(from: date) }
 }
 
 struct PositionsResponse: Decodable, Equatable {
