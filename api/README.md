@@ -21,7 +21,7 @@ Serves `http://127.0.0.1:8765` (loopback only). Override the port with
 | `/tickers?q=` | up to 25 active securities by ticker prefix or name |
 | `/tickers/{T}` | security, latest signals, TTM financials, latest thesis |
 | `/tickers/{T}/prices?days=252` | daily closes, oldest first (1–1260 days) |
-| `/positions` | open positions by allocation with P&L and distance to stop |
+| `/positions` | open positions by allocation with P&L, distance to stop and rebalance band |
 
 Errors are `{"error": "..."}` with 400 / 404 / 405 / 500.
 

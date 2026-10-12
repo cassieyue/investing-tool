@@ -135,6 +135,7 @@ struct Position: Decodable, Equatable, Identifiable {
     let pnlPct: Double?
     let stopLossPrice: Double
     let pctToStop: Double?
+    let rebalanceBandPct: Double
     let status: String
     var id: String { ticker }
 }

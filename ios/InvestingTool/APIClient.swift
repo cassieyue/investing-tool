@@ -54,6 +54,10 @@ struct APIClient {
         try await get("market")
     }
 
+    func positions() async throws -> PositionsResponse {
+        try await get("positions")
+    }
+
     func search(_ query: String) async throws -> [TickerSummary] {
         try await get("tickers", query: [URLQueryItem(name: "q", value: query)])
     }

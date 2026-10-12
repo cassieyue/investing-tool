@@ -307,3 +307,23 @@ def test_positions_zero_stop_or_entry_price_does_not_crash(db):
     assert nvda["pnl_pct"] == pytest.approx(0.2)
     assert mu["pnl_pct"] is None
     assert mu["pct_to_stop"] == pytest.approx(120.0 / 40.0 - 1)
+
+
+def test_positions_include_rebalance_band(db):
+    _seed_security(db, "NVDA")
+    _seed_position(db, "ai_infra", "NVDA", 100.0, 10, 75.0)
+    [position] = _get("/positions")[1]["allocations"][0]["positions"]
+    assert position["rebalance_band_pct"] == pytest.approx(0.2)
+
+
+def test_positions_group_by_allocation_in_name_order(db):
+    for t in ("NVDA", "MU"):
+        _seed_security(db, t)
+    _seed_position(db, "growth", "NVDA", 100.0, 1, 75.0)
+    _seed_position(db, "core", "MU", 50.0, 2, 40.0)
+    _seed_position(db, "core", "NVDA", 100.0, 3, 75.0, weight=0.9)
+    allocations = _get("/positions")[1]["allocations"]
+    assert [a["name"] for a in allocations] == ["core", "growth"]
+    assert [p["ticker"] for p in allocations[0]["positions"]] == ["NVDA", "MU"]
+    assert allocations[0]["cost_basis"] == pytest.approx(400.0)
+    assert allocations[1]["cost_basis"] == pytest.approx(100.0)

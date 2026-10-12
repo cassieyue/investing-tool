@@ -9,7 +9,7 @@ struct InvestingToolApp: App {
                     .tabItem { Label("Market", systemImage: "chart.line.uptrend.xyaxis") }
                 TickersView()
                     .tabItem { Label("Tickers", systemImage: "magnifyingglass") }
-                ComingSoonView(title: "Portfolio", stage: 3)
+                PortfolioView()
                     .tabItem { Label("Portfolio", systemImage: "briefcase") }
             }
         }

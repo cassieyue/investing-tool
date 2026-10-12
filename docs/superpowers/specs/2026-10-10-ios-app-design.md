@@ -46,7 +46,7 @@ This spec covers all of Stage 1 in detail; Stages 2 and 3 only add SwiftUI scree
 | `/tickers?q=<text>` | up to 25 `{"ticker", "name", "sector", "security_type"}`, active securities only; ticker-prefix matches first, then name substring |
 | `/tickers/{T}` | `{"ticker", "name", "sector", "industry", "security_type", "market_cap", "signals": {...} \| null, "financials": {...} \| null, "thesis": {"date", "thesis_text"} \| null}` |
 | `/tickers/{T}/prices?days=N` | `[{"date", "close"}...]` oldest first, `N` 1–1260, default 252 |
-| `/positions` | `{"allocations": [{"name", "positions": [{"ticker", "target_weight", "entry_date", "entry_price", "shares", "last_close", "last_date", "pnl_pct", "stop_loss_price", "pct_to_stop", "status"}...], "cost_basis", "market_value", "pnl_pct"}]}` (open positions only) |
+| `/positions` | `{"allocations": [{"name", "positions": [{"ticker", "target_weight", "entry_date", "entry_price", "shares", "last_close", "last_date", "pnl_pct", "stop_loss_price", "pct_to_stop", "rebalance_band_pct", "status"}...], "cost_basis", "market_value", "pnl_pct"}]}` (open positions only) |
 
 `jobs` is the latest `job_log` row per `job_name`. `pnl_pct = last_close / entry_price - 1`;
 `pct_to_stop = last_close / stop_loss_price - 1`; both `null` when no price exists.
