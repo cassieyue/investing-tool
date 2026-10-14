@@ -29,11 +29,11 @@ intraday quotes (values are as of the latest nightly close), browser-side writes
 
 ## Verified starting data (2026-10-14)
 
-- Ledger from the user's paste: 2 ACH deposits ($5,000 on 2026-08-28 and 2026-10-05), 18 buys, 2 sells,
-  3 dividends, 1 interest credit. Derived cash **$880.44** and open cost **$9,215.73** — both match the brokerage.
+- Ledger from the user's paste: 2 ACH deposits ($5,000 on 2026-08-28 and 2026-10-05), 16 buys, 2 sells,
+  3 dividends, 1 interest credit (24 records). Derived cash **$880.44** and open cost **$9,215.73** — both match the brokerage.
   The $96.17 above deposits = $89.76 realized (MRVL, VST round trips 10/05→10/06) + $6.41 dividends/interest.
 - `prices` covers all 12 holdings and SPY from 2021. **AAOI and SPY stop at 2026-10-09** (other tickers 10-13):
-  a fetch gap in the nightly price update, which already covers all active securities.
+  a fetch gap in the nightly price update, which already covers all active securities. The dashboard flags it.
 - `securities.sector` is set for individual stocks; ETFs have `fund_category` instead.
 - Saved profile: risk score 65; goal `general` due 2029-08-31 → `recommend_split` ≈ 55% risky. Today: 91% risky.
 
@@ -82,7 +82,8 @@ re-pasting an overlapping history inserts nothing new. `amount` is never recompu
   a closed lot carries buy date, sell date, quantity, cost, proceeds, realized P&L.
 - `cash_balance(transactions)` = Σ amount.
 - `holdings_as_of(transactions, prices, date)` → per ticker: shares, cost, close, value, unrealized P&L,
-  weight, sleeve, latest price date, `stale` (latest price > 2 trading days before the as-of date).
+  weight, sleeve, latest price date, `stale` (its latest close is older than the as-of date, which is the
+  newest close among all holdings — so a ticker the nightly fetch missed is flagged even when the rest are current).
 - `reconcile()` — derived cash and open cost, for the ops card and the importer.
 
 ## Part 2 — Performance (`tracking/performance.py`, pure)
@@ -101,7 +102,9 @@ re-pasting an overlapping history inserts nothing new. `amount` is never recompu
   until 60 trading days exist.
 - **Win rate:** closed lots with positive realized P&L (`wins/total`), and open positions with positive
   unrealized P&L (`n/total`). Counts are always returned with the ratio.
-- **Contribution** per ticker = realized + unrealized P&L + its dividends, as a share of total dollar gain.
+- **Contribution** per ticker = realized + unrealized P&L + its dividends, in dollars and as a percentage of
+  net deposits (so contributions plus interest and fees add up to the dollar gain; a share of a negative total
+  would flip signs).
 - Ranges `1M`, `3M`, `YTD`, `ALL` are computed by slicing the series and rebasing the indices to 1.0.
 
 ## Part 3 — Rebalance what-if (`portfolio/rebalance.py`, pure)
@@ -158,7 +161,7 @@ Built on current weights × each holding's trailing 252-day returns (valid now, 
 
 **Monitoring list**, ordered by severity:
 - Sleeve outside `drift_band`; position over `max_position`; drawdown beyond `max_drawdown_alert`.
-- Stale holding price (> 2 trading days).
+- Stale holding price (older than the newest close among holdings).
 - Earnings in the next 30 days from `earnings_calendar`; a missing or past date shows as "date unknown".
 - Holdings headlines from the last 7 days in `news_headlines` (not `dismissed`), with sentiment when classified.
 
